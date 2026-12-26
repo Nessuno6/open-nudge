@@ -31,9 +31,13 @@ data class NudgeItem(
     val locationQuery: String? = null,
     val photoQuery: String? = null,
     val insertText: String? = null,
+    val confidence: Float? = null,
 )
 
 data class NudgeSettings(
+    val neuralModelEnabled: Boolean = true,
+    val neuralThreshold: Float = 0.52f,
+    val showNudgeStrip: Boolean = true,
     val hybridEnabled: Boolean = false,
     val remoteEndpointUrl: String = "",
     val remoteModelName: String = "qwen2.5:7b",

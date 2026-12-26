@@ -23,6 +23,7 @@ dependencyResolutionManagement {
       }
     }
     mavenCentral()
+    maven { url = uri("https://jitpack.io") }
   }
 }
 
@@ -32,4 +33,4 @@ plugins {
 
 rootProject.name = "OpenNudge"
 
-include(":simple-keyboard", ":app")
+include(":heliboard", ":app")

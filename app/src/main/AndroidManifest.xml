@@ -18,12 +18,17 @@
         <package android:name="com.nessuno6.systemintelligence" />
         <package android:name="com.nessuno6.jarvis" />
         <package android:name="com.nessuno6.mycollection" />
+        <intent>
+            <action android:name="android.view.InputMethod" />
+        </intent>
     </queries>
 
     <application
         android:name=".OpenNudgeApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:defaultToDeviceProtectedStorage="true"
+        android:directBootAware="true"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -45,15 +50,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Full Simple Keyboard native preferences (40+ languages, QWERTY/QWERTZ/AZERTY, themes, height, haptics) -->
-        <activity
-            android:name="rkr.simplekeyboard.inputmethod.latin.settings.SettingsActivity"
-            android:exported="false"
-            android:label="@string/keyboard_settings_title"
-            android:resizeableActivity="true"
-            android:theme="@style/platformSettingsTheme" />
-
-        <!-- OpenNudge Keyboard (IME) built on Simple Keyboard (Apache-2.0 AOSP LatinIME) -->
+        <!-- OpenNudge Keyboard (IME) built directly on HeliBoard v4.2 (GPL-3.0 / AOSP LatinIME) -->
         <service
             android:name=".ime.NudgeKeyboardService"
             android:directBootAware="true"
@@ -67,15 +64,6 @@
                 android:name="android.view.im"
                 android:resource="@xml/opennudge_method" />
         </service>
-
-        <!-- Locale change receiver for Simple Keyboard subtypes -->
-        <receiver
-            android:name="rkr.simplekeyboard.inputmethod.latin.SystemBroadcastReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.LOCALE_CHANGED" />
-            </intent-filter>
-        </receiver>
 
         <!-- Option B: Notification Context Reader -->
         <service

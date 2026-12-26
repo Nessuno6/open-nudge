@@ -11,8 +11,8 @@ android {
     applicationId = "io.github.nessuno6.opennudge"
     minSdk = 29
     targetSdk = 37
-    versionCode = 2
-    versionName = "1.0.0"
+    versionCode = 200
+    versionName = "2.0.0"
 
     buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
     buildConfigField("String", "GITHUB_REPO", "\"open-nudge\"")
@@ -37,6 +37,9 @@ android {
   }
 
   packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -48,7 +51,7 @@ kotlin {
 }
 
 dependencies {
-  implementation(project(":simple-keyboard"))
+  implementation(project(":heliboard"))
 
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)

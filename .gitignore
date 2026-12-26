@@ -4,12 +4,10 @@
 /local.properties
 /.idea/
 .DS_Store
-/build/
-app/build/
-simple-keyboard/build/
+**/build/
 /captures/
-.externalNativeBuild/
-.cxx/
+**/.externalNativeBuild/
+**/.cxx/
 *.jks
 *.keystore
 *.apk

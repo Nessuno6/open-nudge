@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Size
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -26,6 +25,9 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import helium314.keyboard.event.Event
+import helium314.keyboard.latin.LatinIME
+import helium314.keyboard.latin.common.Constants
 import io.github.nessuno6.opennudge.core.NudgeActionExecutor
 import io.github.nessuno6.opennudge.core.NudgeItem
 import io.github.nessuno6.opennudge.core.NudgeKind
@@ -34,8 +36,6 @@ import io.github.nessuno6.opennudge.core.NudgeSource
 import io.github.nessuno6.opennudge.ui.oneui.OneUiTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import rkr.simplekeyboard.inputmethod.latin.LatinIME
-import rkr.simplekeyboard.inputmethod.latin.common.Constants
 
 data class KeyboardPhoto(
     val uri: Uri,
@@ -45,14 +45,15 @@ data class KeyboardPhoto(
 )
 
 /**
- * OpenNudge Keyboard built directly on top of Simple Keyboard (Apache-2.0 AOSP LatinIME).
+ * OpenNudge Keyboard built directly on top of **HeliBoard v4.2** (GPL-3.0 / AOSP LatinIME).
  *
- * - Typing engine, 40+ language layouts (QWERTY/QWERTZ/AZERTY/Dvorak/Colemak), key popups,
- *   long-press accents, spacebar cursor trackpad, backspace swipe-delete, themes & haptics
- *   come directly from `rkr.simplekeyboard.inputmethod.latin.LatinIME`.
- * - OpenNudge mounts a privacy-first One UI 9 Now Nudge suggestion strip + inline photo picker
- *   (backed by System Intelligence semantic search + MediaStore `commitContent`) + Ask Jarvis
- *   shortcut directly above the native keyboard view.
+ * - Typing engine, native C++ dictionary (`libjni_latinime.so`), 80+ languages, glide typing,
+ *   clipboard history, emoji search, customizable toolbar, floating/split/one-handed modes,
+ *   themes, and haptics all run natively from `helium314.keyboard.latin.LatinIME`.
+ * - OpenNudge injects a calm, monochrome One UI 9 Now Nudge strip + inline photo picker
+ *   (System Intelligence semantic NPU search + MediaStore `commitContent`) + Ask Jarvis pill
+ *   directly at index 0 of `main_keyboard_frame` above HeliBoard's suggestion strip, keeping
+ *   `InputView` untouched so floating, split, and resize modes work natively.
  */
 class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner {
 
@@ -74,7 +75,8 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun getNudgeHeaderHeight(): Int {
-        return nudgeHeaderView?.height ?: 0
+        val header = nudgeHeaderView ?: return 0
+        return if (header.visibility == View.VISIBLE) header.height else 0
     }
 
     override fun onCreateInputView(): View {
@@ -83,8 +85,10 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
             decor.setViewTreeSavedStateRegistryOwner(this)
         }
 
-        val simpleKeyboardInputView = super.onCreateInputView()
-        (simpleKeyboardInputView.parent as? ViewGroup)?.removeView(simpleKeyboardInputView)
+        val heliboardInputView = super.onCreateInputView()
+        val mainFrame = heliboardInputView.findViewById<LinearLayout>(
+            helium314.keyboard.latin.R.id.main_keyboard_frame,
+        )
 
         val header = ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@NudgeKeyboardService)
@@ -106,28 +110,18 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         }
         nudgeHeaderView = header
 
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.BOTTOM
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            addView(
+        if (mainFrame != null) {
+            mainFrame.addView(
                 header,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                simpleKeyboardInputView,
+                0,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ),
             )
         }
+
+        return heliboardInputView
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
@@ -146,9 +140,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         }
     }
 
-    override fun onCodeInput(primaryCode: Int, x: Int, y: Int, isKeyRepeat: Boolean) {
-        super.onCodeInput(primaryCode, x, y, isKeyRepeat)
-        if (primaryCode == Constants.CODE_SPACE || primaryCode == Constants.CODE_ENTER) {
+    override fun onEvent(event: Event) {
+        super.onEvent(event)
+        if (event.codePoint == Constants.CODE_SPACE || event.codePoint == Constants.CODE_ENTER) {
             val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty()
             if (before.length >= 8) {
                 NudgeRepository.ingestContext(
@@ -229,7 +223,6 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         val seenUris = mutableSetOf<String>()
         val cleanQuery = query?.trim().orEmpty()
 
-        // 1. Optional System Intelligence semantic NPU photo search (Zero-Trust permission gated)
         if (cleanQuery.length >= 2 &&
             isPackageInstalled(SI_PACKAGE) &&
             ContextCompat.checkSelfPermission(this@NudgeKeyboardService, SI_PERMISSION) == PackageManager.PERMISSION_GRANTED
@@ -258,7 +251,6 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
             }
         }
 
-        // 2. Local MediaStore fallback / supplement
         if (results.size < 10) {
             val projection = arrayOf(
                 MediaStore.Images.Media._ID,

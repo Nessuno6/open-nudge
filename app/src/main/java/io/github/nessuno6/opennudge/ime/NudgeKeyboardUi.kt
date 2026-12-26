@@ -48,8 +48,8 @@ import io.github.nessuno6.opennudge.ui.oneui.RecoilKind
 import io.github.nessuno6.opennudge.ui.oneui.recoilClickable
 
 /**
- * Compact One UI 9 Now Nudge suggestion strip + expandable inline photo picker
- * mounted directly above Simple Keyboard's native AOSP `MainKeyboardView`.
+ * Calm, monochrome One UI 9 Now Nudge suggestion strip + expandable inline photo picker
+ * mounted directly above HeliBoard's suggestion strip inside `main_keyboard_frame`.
  */
 @Composable
 fun NudgeStripOverlay(
@@ -65,6 +65,8 @@ fun NudgeStripOverlay(
     val nudges by NudgeRepository.nudges.collectAsState()
     val settings by NudgeRepository.settings.collectAsState()
 
+    if (!settings.showNudgeStrip) return
+
     var showPhotoTray by remember { mutableStateOf(false) }
     var activePhotoQuery by remember { mutableStateOf<String?>(null) }
     var photos by remember { mutableStateOf<List<KeyboardPhoto>>(emptyList()) }
@@ -73,7 +75,7 @@ fun NudgeStripOverlay(
     LaunchedEffect(showPhotoTray, activePhotoQuery) {
         if (showPhotoTray) {
             photos = onLoadPhotos(activePhotoQuery)
-            trayBanner = if (photos.isEmpty()) "Grant Photos or System Intelligence permission in OpenNudge" else null
+            trayBanner = if (photos.isEmpty()) "Grant Photos or System Intelligence access in OpenNudge" else null
         }
     }
 
@@ -83,11 +85,10 @@ fun NudgeStripOverlay(
             .background(c.background)
             .padding(top = 4.dp, bottom = 4.dp),
     ) {
-        // 1. Live Now Nudge strip above Simple Keyboard
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(42.dp)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -96,7 +97,7 @@ fun NudgeStripOverlay(
             if (nudges.isEmpty()) {
                 NudgePill(
                     text = "Photos",
-                    accent = false,
+                    emphasized = false,
                     iconRes = R.drawable.oui_subscreen_notification_icon_open_app,
                     onClick = {
                         activePhotoQuery = null
@@ -106,7 +107,7 @@ fun NudgeStripOverlay(
                 if (hasJarvisInstalled) {
                     NudgePill(
                         text = "Jarvis",
-                        accent = true,
+                        emphasized = false,
                         iconRes = R.drawable.oui_ic_summarize_notification,
                         onClick = onAskJarvis,
                     )
@@ -114,14 +115,14 @@ fun NudgeStripOverlay(
                 if (settings.snippetEmail.isNotBlank()) {
                     NudgePill(
                         text = "Email",
-                        accent = false,
+                        emphasized = false,
                         iconRes = R.drawable.oui_ic_stat_notify_email,
                         onClick = { onCommitText(settings.snippetEmail) },
                     )
                 }
                 NudgePill(
-                    text = "Keyboard",
-                    accent = false,
+                    text = "Settings",
+                    emphasized = false,
                     iconRes = R.drawable.oui_tw_ic_ab_setting_mtrl,
                     onClick = onOpenKeyboardSettings,
                 )
@@ -129,9 +130,7 @@ fun NudgeStripOverlay(
                 nudges.forEach { nudge ->
                     NudgePill(
                         text = nudge.label,
-                        accent = nudge.kind == NudgeKind.CALENDAR_EVENT ||
-                            nudge.kind == NudgeKind.OPEN_MAPS ||
-                            nudge.kind == NudgeKind.PICK_PHOTOS,
+                        emphasized = true,
                         iconRes = when (nudge.kind) {
                             NudgeKind.CALENDAR_EVENT -> R.drawable.oui_ic_summarize_notification
                             NudgeKind.OPEN_MAPS -> R.drawable.oui_subscreen_notification_icon_open_app
@@ -152,7 +151,7 @@ fun NudgeStripOverlay(
                 if (hasJarvisInstalled) {
                     NudgePill(
                         text = "Jarvis",
-                        accent = false,
+                        emphasized = false,
                         iconRes = R.drawable.oui_ic_summarize_notification,
                         onClick = onAskJarvis,
                     )
@@ -160,7 +159,6 @@ fun NudgeStripOverlay(
             }
         }
 
-        // 2. Inline Photo Picker Tray (System Intelligence semantic search + MediaStore commitContent)
         AnimatedVisibility(visible = showPhotoTray) {
             Column(
                 modifier = Modifier
@@ -183,7 +181,7 @@ fun NudgeStripOverlay(
                     Text(
                         text = "Close",
                         style = OneUi.type.chip,
-                        color = c.accent,
+                        color = c.onSurface,
                         modifier = Modifier
                             .clip(CircleShape)
                             .recoilClickable(RecoilKind.Button, CircleShape) { showPhotoTray = false }
@@ -206,7 +204,7 @@ fun NudgeStripOverlay(
                                         trayBanner = if (ok) {
                                             "Attached ${photo.displayName}"
                                         } else {
-                                            "Field doesn't accept direct images"
+                                            "Field does not accept images"
                                         }
                                     },
                                 contentAlignment = Alignment.Center,
@@ -237,21 +235,20 @@ fun NudgeStripOverlay(
 @Composable
 private fun NudgePill(
     text: String,
-    accent: Boolean,
+    emphasized: Boolean,
     iconRes: Int,
     onClick: () -> Unit,
 ) {
     val c = OneUi.colors
-    val bg = if (accent) c.accent.copy(alpha = if (c.isDark) 0.24f else 0.14f) else c.surface
-    val borderColor = if (accent) c.accent.copy(alpha = 0.55f) else c.divider
-    val fg = if (accent) c.accent else c.onSurface
+    val bg = if (emphasized) c.selectedCapsule else c.surface
+    val fg = c.onSurface
 
     Row(
         modifier = Modifier
-            .height(34.dp)
+            .height(32.dp)
             .clip(CircleShape)
             .background(bg)
-            .border(1.dp, borderColor, CircleShape)
+            .border(0.5.dp, c.divider, CircleShape)
             .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -259,8 +256,8 @@ private fun NudgePill(
         Icon(
             painter = painterResource(iconRes),
             contentDescription = null,
-            tint = fg,
-            modifier = Modifier.size(16.dp),
+            tint = if (emphasized) fg else c.onSurfaceVariant,
+            modifier = Modifier.size(15.dp),
         )
         Spacer(Modifier.width(6.dp))
         Text(

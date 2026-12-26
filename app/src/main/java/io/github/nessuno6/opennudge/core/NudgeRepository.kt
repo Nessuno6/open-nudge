@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 
 /**
  * In-memory reactive store bridging NotificationListener, AccessibilityService,
- * the Companion App Playground, and the NudgeKeyboardService.
+ * the Companion App Playground, OnDeviceNudgeModel, and NudgeKeyboardService.
  * Raw chat/screen messages are NEVER written to disk.
  */
 object NudgeRepository {
@@ -28,14 +28,21 @@ object NudgeRepository {
     private val _lastContextPreview = MutableStateFlow<String?>(null)
     val lastContextPreview: StateFlow<String?> = _lastContextPreview.asStateFlow()
 
+    private val _telemetry = MutableStateFlow(OnDeviceNudgeModel.ModelTelemetry())
+    val telemetry: StateFlow<OnDeviceNudgeModel.ModelTelemetry> = _telemetry.asStateFlow()
+
     @Volatile
     private var initialized = false
 
     fun init(context: Context) {
         if (initialized) return
         initialized = true
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val appCtx = context.applicationContext
+        val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _settings.value = NudgeSettings(
+            neuralModelEnabled = p.getBoolean("neural_enabled", true),
+            neuralThreshold = p.getFloat("neural_threshold", 0.52f),
+            showNudgeStrip = p.getBoolean("show_nudge_strip", true),
             hybridEnabled = p.getBoolean("hybrid_enabled", false),
             remoteEndpointUrl = p.getString("remote_url", "") ?: "",
             remoteModelName = p.getString("remote_model", "qwen2.5:7b") ?: "qwen2.5:7b",
@@ -48,6 +55,10 @@ object NudgeRepository {
             snippetPhone = p.getString("snippet_phone", "+39 333 000 0000") ?: "+39 333 000 0000",
             snippetAddress = p.getString("snippet_address", "Via Torino 12, Milano") ?: "Via Torino 12, Milano",
         )
+        scope.launch {
+            OnDeviceNudgeModel.loadFromAssets(appCtx)
+            _telemetry.value = OnDeviceNudgeModel.telemetry()
+        }
     }
 
     fun updateSettings(context: Context, transform: (NudgeSettings) -> NudgeSettings) {
@@ -55,6 +66,9 @@ object NudgeRepository {
         _settings.value = next
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         p.edit()
+            .putBoolean("neural_enabled", next.neuralModelEnabled)
+            .putFloat("neural_threshold", next.neuralThreshold)
+            .putBoolean("show_nudge_strip", next.showNudgeStrip)
             .putBoolean("hybrid_enabled", next.hybridEnabled)
             .putString("remote_url", next.remoteEndpointUrl)
             .putString("remote_model", next.remoteModelName)
@@ -86,6 +100,7 @@ object NudgeRepository {
                 settings = cfg,
                 conversationTitle = conversationTitle,
             )
+            _telemetry.value = OnDeviceNudgeModel.telemetry()
             if (fresh.isEmpty()) return@launch
             val merged = (fresh + _nudges.value)
                 .distinctBy { it.id }
