@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">OpenNudge</string>
+    <string name="keyboard_name">OpenNudge Keyboard</string>
+    <string name="keyboard_settings_title">Keyboard layouts &amp; themes</string>
+    <string name="notif_listener_name">OpenNudge Notifications</string>
+    <string name="accessibility_service_name">OpenNudge Screen Context</string>
+    <string name="accessibility_service_desc">Reads visible text only in your allowlisted chat apps to surface local Now Nudge suggestions in OpenNudge Keyboard. Raw text is never stored or uploaded.</string>
+</resources>

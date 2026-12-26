@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Optional: only used for GitHub Releases auto-update or user-configured Tier 2 private server -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Optional: inline keyboard photo picker + System Intelligence semantic photo search -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES" />
+
+    <queries>
+        <package android:name="com.nessuno6.systemintelligence" />
+        <package android:name="com.nessuno6.jarvis" />
+        <package android:name="com.nessuno6.mycollection" />
+    </queries>
+
+    <application
+        android:name=".OpenNudgeApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:resizeableActivity="true"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.OpenNudge"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Full Simple Keyboard native preferences (40+ languages, QWERTY/QWERTZ/AZERTY, themes, height, haptics) -->
+        <activity
+            android:name="rkr.simplekeyboard.inputmethod.latin.settings.SettingsActivity"
+            android:exported="false"
+            android:label="@string/keyboard_settings_title"
+            android:resizeableActivity="true"
+            android:theme="@style/platformSettingsTheme" />
+
+        <!-- OpenNudge Keyboard (IME) built on Simple Keyboard (Apache-2.0 AOSP LatinIME) -->
+        <service
+            android:name=".ime.NudgeKeyboardService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/keyboard_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/opennudge_method" />
+        </service>
+
+        <!-- Locale change receiver for Simple Keyboard subtypes -->
+        <receiver
+            android:name="rkr.simplekeyboard.inputmethod.latin.SystemBroadcastReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Option B: Notification Context Reader -->
+        <service
+            android:name=".service.NudgeNotificationListener"
+            android:exported="true"
+            android:label="@string/notif_listener_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Option A: Allowlisted Screen Context Reader -->
+        <service
+            android:name=".service.NudgeAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- FileProvider for in-app GitHub Releases APK auto-updates -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+
+</manifest>
