@@ -31,18 +31,21 @@ class OpenNudgeApplication : App() {
      */
     private fun applySamsungKeyboardDefaultsOnce() {
         val marker = getSharedPreferences("open_nudge_migrations", Context.MODE_PRIVATE)
-        if (marker.getBoolean("samsung_oneui9_theme_v1", false)) return
+        if (marker.getBoolean("samsung_oneui9_theme_v2", false)) return
         runCatching {
             prefs().edit()
-                .putString(Settings.PREF_THEME_STYLE, KeyboardTheme.STYLE_ROUNDED)
+                .putString(Settings.PREF_THEME_STYLE, KeyboardTheme.STYLE_MATERIAL)
                 .putString(Settings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT)
                 .putString(Settings.PREF_THEME_COLORS_NIGHT, KeyboardTheme.THEME_ONEUI_DARK)
                 .putBoolean(Settings.PREF_THEME_KEY_BORDERS, true)
                 .putBoolean(Settings.PREF_THEME_DAY_NIGHT, true)
                 .putBoolean(Settings.PREF_SHOW_NUMBER_ROW, true)
+                .putBoolean(Settings.PREF_SHOW_HINTS, false)
+                .putBoolean(Settings.PREF_SHOW_LANGUAGE_SWITCH_KEY, true)
+                .putString(Settings.PREF_TOOLBAR_MODE, "HIDDEN")
                 .putBoolean(Settings.PREF_VIBRATE_ON, true)
                 .apply()
-            marker.edit().putBoolean("samsung_oneui9_theme_v1", true).apply()
+            marker.edit().putBoolean("samsung_oneui9_theme_v2", true).apply()
         }
     }
 }

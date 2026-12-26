@@ -156,25 +156,27 @@ private constructor(val themeId: Int, @JvmField val mStyleId: Int) {
                     themeStyle,
                     hasBorders,
                     "#387AFF".toColorInt(),
-                    "#EAECEF".toColorInt(),
-                    "#FCFCFF".toColorInt(),
-                    "#D8DCE3".toColorInt(),
-                    "#FCFCFF".toColorInt(),
+                    "#E8EAEE".toColorInt(),
+                    "#FFFFFF".toColorInt(),
+                    "#D4D8DF".toColorInt(),
+                    "#FFFFFF".toColorInt(),
                     "#17171A".toColorInt(),
                     "#73767E".toColorInt(),
-                    keyboardBackground = backgroundImage
+                    keyboardBackground = backgroundImage,
+                    actionKeyUseFunctional = true
                 )
                 THEME_ONEUI_DARK -> DefaultColors(
                     themeStyle,
                     hasBorders,
                     "#528BFF".toColorInt(),
                     "#121214".toColorInt(),
-                    "#2B2B2E".toColorInt(),
-                    "#1F1F22".toColorInt(),
-                    "#2B2B2E".toColorInt(),
+                    "#333337".toColorInt(),
+                    "#252529".toColorInt(),
+                    "#333337".toColorInt(),
                     "#FCFCFF".toColorInt(),
                     "#9A9AA0".toColorInt(),
-                    keyboardBackground = backgroundImage
+                    keyboardBackground = backgroundImage,
+                    actionKeyUseFunctional = true
                 )
                 THEME_DYNAMIC -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) DynamicColors(context, themeStyle, hasBorders, backgroundImage)
