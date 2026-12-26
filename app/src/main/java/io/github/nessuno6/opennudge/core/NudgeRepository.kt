@@ -11,8 +11,8 @@ import kotlinx.coroutines.launch
 
 /**
  * In-memory reactive store bridging NotificationListener, AccessibilityService,
- * the Companion App Playground, OnDeviceNudgeModel, and NudgeKeyboardService.
- * Raw chat/screen messages are NEVER written to disk.
+ * the Companion App Playground, OnDeviceNudgeModel, LocalProactiveCueEngine,
+ * and NudgeKeyboardService. Raw chat/screen messages are NEVER written to disk.
  */
 object NudgeRepository {
 
@@ -32,21 +32,28 @@ object NudgeRepository {
     val telemetry: StateFlow<OnDeviceNudgeModel.ModelTelemetry> = _telemetry.asStateFlow()
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var initialized = false
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (initialized) return
         initialized = true
-        val appCtx = context.applicationContext
-        val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ctx = context.applicationContext
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _settings.value = NudgeSettings(
             neuralModelEnabled = p.getBoolean("neural_enabled", true),
-            neuralThreshold = p.getFloat("neural_threshold", 0.52f),
+            neuralThreshold = p.getFloat("neural_threshold", 0.50f),
             showNudgeStrip = p.getBoolean("show_nudge_strip", true),
             hybridEnabled = p.getBoolean("hybrid_enabled", false),
             remoteEndpointUrl = p.getString("remote_url", "") ?: "",
             remoteModelName = p.getString("remote_model", "qwen2.5:7b") ?: "qwen2.5:7b",
             remoteApiKey = p.getString("remote_key", "") ?: "",
+            geminiFallbackEnabled = p.getBoolean("gemini_fallback_enabled", false),
+            geminiModel = p.getString("gemini_model", "gemini-helium") ?: "gemini-helium",
+            geminiDailyLimit = p.getInt("gemini_daily_limit", 15),
             screenContextEnabled = p.getBoolean("screen_enabled", true),
             notificationContextEnabled = p.getBoolean("notif_enabled", true),
             allowlistedPackages = p.getStringSet("allowlist", NudgeSettings.DEFAULT_ALLOWLIST)
@@ -54,9 +61,10 @@ object NudgeRepository {
             snippetEmail = p.getString("snippet_email", "me@example.com") ?: "me@example.com",
             snippetPhone = p.getString("snippet_phone", "+39 333 000 0000") ?: "+39 333 000 0000",
             snippetAddress = p.getString("snippet_address", "Via Torino 12, Milano") ?: "Via Torino 12, Milano",
+            snippetIban = p.getString("snippet_iban", "") ?: "",
         )
         scope.launch {
-            OnDeviceNudgeModel.loadFromAssets(appCtx)
+            OnDeviceNudgeModel.loadFromAssets(ctx)
             _telemetry.value = OnDeviceNudgeModel.telemetry()
         }
     }
@@ -73,12 +81,16 @@ object NudgeRepository {
             .putString("remote_url", next.remoteEndpointUrl)
             .putString("remote_model", next.remoteModelName)
             .putString("remote_key", next.remoteApiKey)
+            .putBoolean("gemini_fallback_enabled", next.geminiFallbackEnabled)
+            .putString("gemini_model", next.geminiModel)
+            .putInt("gemini_daily_limit", next.geminiDailyLimit)
             .putBoolean("screen_enabled", next.screenContextEnabled)
             .putBoolean("notif_enabled", next.notificationContextEnabled)
             .putStringSet("allowlist", next.allowlistedPackages)
             .putString("snippet_email", next.snippetEmail)
             .putString("snippet_phone", next.snippetPhone)
             .putString("snippet_address", next.snippetAddress)
+            .putString("snippet_iban", next.snippetIban)
             .apply()
     }
 
@@ -94,6 +106,7 @@ object NudgeRepository {
 
         scope.launch {
             val fresh = HybridInferenceRouter.analyze(
+                context = appContext,
                 text = text,
                 source = source,
                 sourcePackage = sourcePackage,

@@ -168,7 +168,14 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         when (nudge.kind) {
             NudgeKind.CALENDAR_EVENT -> NudgeActionExecutor.openCalendar(this, nudge)
             NudgeKind.OPEN_MAPS -> NudgeActionExecutor.openMaps(this, nudge)
-            NudgeKind.AUTOFILL_SNIPPET, NudgeKind.QUICK_REPLY -> {
+            NudgeKind.SET_TIMER -> NudgeActionExecutor.startTimer(this, nudge)
+            NudgeKind.CALENDAR_AVAILABILITY,
+            NudgeKind.CONTACT_INFO,
+            NudgeKind.BOOKING_RECALL,
+            NudgeKind.MATH_RESULT,
+            NudgeKind.AUTOFILL_SNIPPET,
+            NudgeKind.QUICK_REPLY,
+            -> {
                 nudge.insertText?.let { currentInputConnection?.commitText(it, 1) }
             }
             NudgeKind.PICK_PHOTOS -> Unit

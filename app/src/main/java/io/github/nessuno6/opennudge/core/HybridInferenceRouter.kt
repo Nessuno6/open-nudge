@@ -1,5 +1,6 @@
 package io.github.nessuno6.opennudge.core
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -8,14 +9,22 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Two-tier Hybrid Inference Router:
- * - Tier 1: Instant on-device NudgeExtractor (<5ms, zero network).
- * - Tier 2 (optional): Self-hosted OpenAI-compatible server over private VPN/LAN
- *   with PII redaction and strict JSON-only output (zero tools, CaMeL-style quarantine).
+ * Strictly Local-First 3-Tier Proactive Cue Router:
+ *
+ * - **Tier 1 (Default — Always First, <2ms, 0 network)**:
+ *   OpenNudge Nano-Net v2 + local CalendarProvider + ContactsProvider + System Intelligence
+ *   + RAM Cue Memory + local math/timer/autofill engines.
+ * - **Tier 2 (Optional LAN / WireGuard Private Server)**:
+ *   Only queried if Tier 1 produced zero cues on a genuine non-noise message.
+ * - **Tier 3 (Optional Google Gemini API Key — Strictly Necessary Last Resort)**:
+ *   OFF by default. Only called if Tier 1 & Tier 2 produced ZERO cues, the message is not
+ *   noise/OTP/prompt-injection, is genuinely ambiguous (>=24 chars with a question/request),
+ *   and is within the daily budget. Redacts all PII locally and sends with `store=false`.
  */
 object HybridInferenceRouter {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val ambiguousAskHint = Regex("""(\?|\b(?:can you|could you|please|pls|puoi|riesci|mi dici|fammi sapere|what should|how do)\b)""", RegexOption.IGNORE_CASE)
 
     @Serializable
     private data class ChatRequest(
@@ -41,29 +50,68 @@ object HybridInferenceRouter {
     )
 
     suspend fun analyze(
+        context: Context?,
         text: String,
         source: NudgeSource,
         sourcePackage: String,
         settings: NudgeSettings,
         conversationTitle: String? = null,
     ): List<NudgeItem> {
-        val localNudges = NudgeExtractor.extract(text, source, sourcePackage, settings, conversationTitle)
-        if (!settings.hybridEnabled || settings.remoteEndpointUrl.isBlank()) {
-            return localNudges
+        // Tier 1: Always run 100% local first
+        val local = NudgeExtractor.extractDetailed(
+            text = text,
+            source = source,
+            sourcePackage = sourcePackage,
+            settings = settings,
+            conversationTitle = conversationTitle,
+            context = context,
+        )
+        if (local.suppressedAsNoise) {
+            OnDeviceNudgeModel.recordLocalHit()
+            return emptyList()
         }
-        // Only enrich via Tier 2 if local extractor found <2 nudges and text is substantial
-        if (localNudges.size >= 2 || text.length < 18) return localNudges
+        if (local.nudges.isNotEmpty()) {
+            OnDeviceNudgeModel.recordLocalHit()
+            return local.nudges
+        }
 
-        val remoteNudges = runCatching {
-            queryPrivateServer(
-                redactedText = NudgeExtractor.redactPii(text).take(600),
-                source = source,
-                sourcePackage = sourcePackage,
-                settings = settings,
-            )
-        }.getOrDefault(emptyList())
+        // Only escalate past Tier 1 if message is genuinely ambiguous & worth analyzing
+        if (text.trim().length < 24 || !ambiguousAskHint.containsMatchIn(text)) {
+            OnDeviceNudgeModel.recordLocalHit()
+            return emptyList()
+        }
 
-        return (localNudges + remoteNudges).distinctBy { it.id }.take(5)
+        val redacted = NudgeExtractor.redactPii(text).take(500)
+
+        // Tier 2: Optional self-hosted LAN/WireGuard server
+        if (settings.hybridEnabled && settings.remoteEndpointUrl.isNotBlank()) {
+            val lanCues = runCatching {
+                queryPrivateServer(redacted, source, sourcePackage, settings)
+            }.getOrDefault(emptyList())
+            if (lanCues.isNotEmpty()) {
+                OnDeviceNudgeModel.recordLocalHit()
+                return lanCues.take(4)
+            }
+        }
+
+        // Tier 3: Optional Google Gemini API key — strictly last resort when all local engines failed
+        if (context != null &&
+            settings.geminiFallbackEnabled &&
+            GeminiFallbackClient.hasApiKey(context)
+        ) {
+            return runCatching {
+                GeminiFallbackClient.queryLastResort(
+                    context = context,
+                    redactedText = redacted,
+                    source = source,
+                    sourcePackage = sourcePackage,
+                    settings = settings,
+                )
+            }.getOrDefault(emptyList()).take(4)
+        }
+
+        OnDeviceNudgeModel.recordLocalHit()
+        return emptyList()
     }
 
     private suspend fun queryPrivateServer(
@@ -117,11 +165,12 @@ object HybridInferenceRouter {
             out += NudgeItem(
                 id = "remote_reply_${r.hashCode()}",
                 kind = NudgeKind.QUICK_REPLY,
-                label = "AI: ${r.take(26)}",
-                detail = "Suggested by private server",
+                label = "Reply: ${r.take(26)}",
+                detail = "Suggested by private LAN server",
                 source = source,
                 sourcePackage = sourcePackage,
                 insertText = r.take(120),
+                sourceEngine = "Private LAN",
             )
         }
         payload.location?.takeIf { it.isNotBlank() }?.let { loc ->
@@ -129,10 +178,11 @@ object HybridInferenceRouter {
                 id = "remote_maps_${loc.hashCode()}",
                 kind = NudgeKind.OPEN_MAPS,
                 label = "Maps: ${loc.take(22)}",
-                detail = "Detected by private server",
+                detail = "Detected by private LAN server",
                 source = source,
                 sourcePackage = sourcePackage,
                 locationQuery = loc,
+                sourceEngine = "Private LAN",
             )
         }
         out

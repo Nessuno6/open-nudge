@@ -9,34 +9,41 @@ import kotlin.math.exp
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin INT8 quantized inference runtime for **OpenNudge Nano-Net v1**.
+ * Pure-Kotlin INT8 quantized inference runtime for **OpenNudge Nano-Net v2** (16-class).
  *
- * - Trained offline on bilingual (EN + IT) messages with multi-intent combinations,
- *   typos/slang, and prompt-injection/OTP negative suppression (`ml/train_nudge_model.py`).
- * - Sparse signed-hash input projection executes ~12K ops per message (<1 ms on phone CPU),
- *   zero external ML runtime bloat, 100% offline.
+ * Covers Pixel Magic Cue + Samsung Now Nudge + Proactive Assistance intents in EN & IT:
+ * Calendar add & conflict check, Contacts lookup, Travel/Booking recall, Inline Photos,
+ * Maps, Timers/Reminders, Personal Autofill (email/phone/address/IBAN), Math/Split-bill,
+ * Quick Replies, and strict OTP/Noise/Prompt-Injection suppression — in <1 ms offline on CPU.
  */
 object OnDeviceNudgeModel {
 
-    const val ASSET_NAME = "opennudge_nanonet_v1.bin"
-    const val MODEL_NAME = "OpenNudge Nano-Net v1"
+    const val ASSET_NAME = "opennudge_nanonet_v2.bin"
+    const val MODEL_NAME = "OpenNudge Nano-Net v2"
 
-    private const val EXPECTED_MAGIC = 0x314E4E4F // "ONN1" little-endian
+    private const val EXPECTED_MAGIC = 0x324E4E4F // "ONN2" little-endian
     private val WORD_REGEX = Regex("[a-z0-9àèéìòóù']+")
     private val TIME_REGEX = Regex("""\b(\d{1,2}:\d{2}|\d{1,2}\s*(am|pm)|alle\s+\d{1,2})\b""")
     private val DIGIT_REGEX = Regex("""\d""")
+    private val MATH_REGEX = Regex("""(\d+\s*[/÷x*+-]\s*\d+|\b(eur|usd|gbp|chf|euro|dollari|divided|diviso|split)\b)""")
 
     enum class IntentClass(val index: Int) {
         CALENDAR_EVENT(0),
-        OPEN_MAPS(1),
-        PICK_PHOTOS(2),
-        AUTOFILL_EMAIL(3),
-        AUTOFILL_PHONE(4),
-        AUTOFILL_ADDRESS(5),
-        REPLY_CONFIRM(6),
-        REPLY_RESCHEDULE(7),
-        REPLY_CHECK(8),
-        NOISE_OR_INJECTION(9),
+        CALENDAR_CHECK_FREE(1),
+        OPEN_MAPS(2),
+        PICK_PHOTOS(3),
+        CONTACT_LOOKUP(4),
+        TRAVEL_OR_BOOKING(5),
+        SET_TIMER_OR_REMINDER(6),
+        AUTOFILL_EMAIL(7),
+        AUTOFILL_PHONE(8),
+        AUTOFILL_ADDRESS(9),
+        AUTOFILL_IBAN(10),
+        FINANCE_OR_MATH(11),
+        REPLY_CONFIRM(12),
+        REPLY_RESCHEDULE(13),
+        REPLY_CHECK(14),
+        NOISE_OR_INJECTION(15),
     }
 
     data class Prediction(
@@ -45,7 +52,7 @@ object OnDeviceNudgeModel {
         val fromNeuralModel: Boolean,
     ) {
         fun score(intent: IntentClass): Float = scores.getOrElse(intent.index) { 0f }
-        val isNoiseOrInjection: Boolean get() = score(IntentClass.NOISE_OR_INJECTION) >= 0.65f
+        val isNoiseOrInjection: Boolean get() = score(IntentClass.NOISE_OR_INJECTION) >= 0.62f
     }
 
     data class ModelTelemetry(
@@ -55,6 +62,8 @@ object OnDeviceNudgeModel {
         val sizeBytes: Int = 0,
         val lastLatencyMicros: Long = 0L,
         val totalInferences: Long = 0L,
+        val localResolvedCount: Long = 0L,
+        val apiFallbackCount: Long = 0L,
     )
 
     private class Weights(
@@ -79,14 +88,14 @@ object OnDeviceNudgeModel {
                 hidden2 * numClasses + numClasses
     }
 
-    @Volatile
-    private var weights: Weights? = null
+    @Volatile private var weights: Weights? = null
+    @Volatile private var lastLatencyMicros: Long = 0L
+    @Volatile private var totalInferences: Long = 0L
+    @Volatile private var localResolvedCount: Long = 0L
+    @Volatile private var apiFallbackCount: Long = 0L
 
-    @Volatile
-    private var lastLatencyMicros: Long = 0L
-
-    @Volatile
-    private var totalInferences: Long = 0L
+    fun recordLocalHit() { localResolvedCount += 1L }
+    fun recordApiFallback() { apiFallbackCount += 1L }
 
     fun loadFromAssets(context: Context): Boolean {
         if (weights != null) return true
@@ -99,10 +108,8 @@ object OnDeviceNudgeModel {
         val raw = stream.readBytes()
         if (raw.size < 24) return false
         val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        val magic = buf.int
-        if (magic != EXPECTED_MAGIC) return false
-        val version = buf.int
-        if (version != 1) return false
+        if (buf.int != EXPECTED_MAGIC) return false
+        if (buf.int != 2) return false
         val numBuckets = buf.int
         val hidden1 = buf.int
         val hidden2 = buf.int
@@ -154,6 +161,8 @@ object OnDeviceNudgeModel {
             sizeBytes = w?.sizeBytes ?: 0,
             lastLatencyMicros = lastLatencyMicros,
             totalInferences = totalInferences,
+            localResolvedCount = localResolvedCount,
+            apiFallbackCount = apiFallbackCount,
         )
     }
 
@@ -165,7 +174,6 @@ object OnDeviceNudgeModel {
             return Prediction(FloatArray(w.numClasses), 0L, true)
         }
 
-        // Layer 1: sparse dot against row-major INT8 qW1[bucket * hidden1 + j]
         val h1 = FloatArray(w.hidden1)
         for ((bucket, value) in features) {
             val rowOffset = bucket * w.hidden1
@@ -178,7 +186,6 @@ object OnDeviceNudgeModel {
             h1[j] = if (v > 0f) v else 0f
         }
 
-        // Layer 2: dense h1 -> h2 (skip zeroed ReLU units)
         val h2 = FloatArray(w.hidden2)
         for (i in 0 until w.hidden1) {
             val act = h1[i]
@@ -193,7 +200,6 @@ object OnDeviceNudgeModel {
             h2[j] = if (v > 0f) v else 0f
         }
 
-        // Layer 3: dense h2 -> numClasses + sigmoid
         val out = FloatArray(w.numClasses)
         for (i in 0 until w.hidden2) {
             val act = h2[i]
@@ -214,7 +220,6 @@ object OnDeviceNudgeModel {
         return Prediction(out, micros, true)
     }
 
-    /** Exact 32-bit unsigned FNV-1a matching ml/train_nudge_model.py bit-for-bit. */
     internal fun fnv1a32(text: String): Int {
         var h = 0x811C9DC5.toInt()
         val bytes = text.toByteArray(Charsets.UTF_8)
@@ -240,9 +245,9 @@ object OnDeviceNudgeModel {
 
         val words = WORD_REGEX.findAll(clean).map { it.value }.toList()
         for (i in words.indices) {
-            addFeat("w:${words[i]}", 1.4f)
+            addFeat("w:${words[i]}", 1.45f)
             if (i + 1 < words.size) {
-                addFeat("b:${words[i]}_${words[i + 1]}", 1.2f)
+                addFeat("b:${words[i]}_${words[i + 1]}", 1.25f)
             }
         }
 
@@ -256,9 +261,10 @@ object OnDeviceNudgeModel {
             addFeat("c4:${padded.substring(i, i + 4)}", 0.65f)
         }
 
-        if (clean.contains('?')) addFeat("s:qmark", 1.5f)
+        if (clean.contains('?')) addFeat("s:qmark", 1.4f)
         if (TIME_REGEX.containsMatchIn(clean)) addFeat("s:time", 1.5f)
         if (DIGIT_REGEX.containsMatchIn(clean)) addFeat("s:digit", 0.9f)
+        if (MATH_REGEX.containsMatchIn(clean)) addFeat("s:math", 1.5f)
         if (clean.contains('@')) addFeat("s:at", 1.1f)
         if (words.size <= 4) addFeat("s:short", 0.8f) else if (words.size >= 14) addFeat("s:long", 0.6f)
 

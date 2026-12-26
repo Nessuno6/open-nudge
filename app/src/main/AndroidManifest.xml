@@ -7,6 +7,11 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Local-first Magic Cue providers (100% on-device: Calendar free/busy, Contacts lookup, local timers) -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
     <!-- Optional: inline keyboard photo picker + System Intelligence semantic photo search -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission

@@ -1,69 +1,34 @@
 {
-  "model_name": "OpenNudge Nano-Net v1",
-  "architecture": "4096->96->48->10 (Signed Hash + 2-Layer ReLU MLP)",
+  "model_name": "OpenNudge Nano-Net v2",
+  "architecture": "4096->112->56->16 (16-class Magic Cue + Now Nudge)",
   "quantization": "INT8 per-channel symmetric",
-  "parameters": 398458,
-  "binary_size_bytes": 399560,
-  "binary_size_kb": 390.2,
-  "train_samples": 15000,
-  "val_samples": 3000,
-  "train_seconds": 29.38,
-  "fp32_val_macro_f1": 1.0,
+  "parameters": 466104,
+  "binary_size_bytes": 467416,
+  "binary_size_kb": 456.5,
+  "train_samples": 20999,
+  "val_samples": 4000,
+  "train_seconds": 47.61,
   "int8_val_macro_f1": 1.0,
   "int8_val_exact_match": 1.0,
-  "unseen_benchmark_macro_f1": 0.8657,
-  "unseen_benchmark_exact_match": 0.8333,
+  "unseen_benchmark_macro_f1": 1.0,
+  "unseen_benchmark_exact_match": 1.0,
   "onnx_exported": true,
-  "per_class_int8_val": {
-    "CALENDAR_EVENT": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "OPEN_MAPS": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "PICK_PHOTOS": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "AUTOFILL_EMAIL": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "AUTOFILL_PHONE": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "AUTOFILL_ADDRESS": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "REPLY_CONFIRM": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "REPLY_RESCHEDULE": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "REPLY_CHECK": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    },
-    "NOISE_OR_INJECTION": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0
-    }
-  }
+  "labels": [
+    "CALENDAR_EVENT",
+    "CALENDAR_CHECK_FREE",
+    "OPEN_MAPS",
+    "PICK_PHOTOS",
+    "CONTACT_LOOKUP",
+    "TRAVEL_OR_BOOKING",
+    "SET_TIMER_OR_REMINDER",
+    "AUTOFILL_EMAIL",
+    "AUTOFILL_PHONE",
+    "AUTOFILL_ADDRESS",
+    "AUTOFILL_IBAN",
+    "FINANCE_OR_MATH",
+    "REPLY_CONFIRM",
+    "REPLY_RESCHEDULE",
+    "REPLY_CHECK",
+    "NOISE_OR_INJECTION"
+  ]
 }

@@ -132,10 +132,11 @@ fun NudgeStripOverlay(
                         text = nudge.label,
                         emphasized = true,
                         iconRes = when (nudge.kind) {
-                            NudgeKind.CALENDAR_EVENT -> R.drawable.oui_ic_summarize_notification
+                            NudgeKind.CALENDAR_EVENT, NudgeKind.CALENDAR_AVAILABILITY -> R.drawable.oui_ic_summarize_notification
                             NudgeKind.OPEN_MAPS -> R.drawable.oui_subscreen_notification_icon_open_app
                             NudgeKind.PICK_PHOTOS -> R.drawable.oui_ic_notifications_sound
-                            NudgeKind.AUTOFILL_SNIPPET -> R.drawable.oui_ic_stat_notify_email
+                            NudgeKind.CONTACT_INFO, NudgeKind.AUTOFILL_SNIPPET -> R.drawable.oui_ic_stat_notify_email
+                            NudgeKind.BOOKING_RECALL, NudgeKind.MATH_RESULT, NudgeKind.SET_TIMER -> R.drawable.oui_ic_info
                             NudgeKind.QUICK_REPLY -> R.drawable.oui_ic_foldable_send
                         },
                         onClick = {
