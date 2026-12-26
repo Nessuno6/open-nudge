@@ -12,7 +12,8 @@ import kotlinx.coroutines.launch
 /**
  * In-memory reactive store bridging NotificationListener, AccessibilityService,
  * the Companion App Playground, OnDeviceNudgeModel, LocalProactiveCueEngine,
- * and NudgeKeyboardService. Raw chat/screen messages are NEVER written to disk.
+ * IntelligenceSyncClient, and NudgeKeyboardService.
+ * Raw chat/screen messages are NEVER written to disk.
  */
 object NudgeRepository {
 
@@ -47,10 +48,8 @@ object NudgeRepository {
             neuralModelEnabled = p.getBoolean("neural_enabled", true),
             neuralThreshold = p.getFloat("neural_threshold", 0.50f),
             showNudgeStrip = p.getBoolean("show_nudge_strip", true),
-            hybridEnabled = p.getBoolean("hybrid_enabled", false),
-            remoteEndpointUrl = p.getString("remote_url", "") ?: "",
-            remoteModelName = p.getString("remote_model", "qwen2.5:7b") ?: "qwen2.5:7b",
-            remoteApiKey = p.getString("remote_key", "") ?: "",
+            intelligenceSyncEnabled = p.getBoolean("intel_sync_enabled", true),
+            intelligenceSyncAllowInternet = p.getBoolean("intel_sync_allow_internet", true),
             geminiFallbackEnabled = p.getBoolean("gemini_fallback_enabled", false),
             geminiModel = p.getString("gemini_model", "gemini-helium") ?: "gemini-helium",
             geminiDailyLimit = p.getInt("gemini_daily_limit", 15),
@@ -77,10 +76,8 @@ object NudgeRepository {
             .putBoolean("neural_enabled", next.neuralModelEnabled)
             .putFloat("neural_threshold", next.neuralThreshold)
             .putBoolean("show_nudge_strip", next.showNudgeStrip)
-            .putBoolean("hybrid_enabled", next.hybridEnabled)
-            .putString("remote_url", next.remoteEndpointUrl)
-            .putString("remote_model", next.remoteModelName)
-            .putString("remote_key", next.remoteApiKey)
+            .putBoolean("intel_sync_enabled", next.intelligenceSyncEnabled)
+            .putBoolean("intel_sync_allow_internet", next.intelligenceSyncAllowInternet)
             .putBoolean("gemini_fallback_enabled", next.geminiFallbackEnabled)
             .putString("gemini_model", next.geminiModel)
             .putInt("gemini_daily_limit", next.geminiDailyLimit)

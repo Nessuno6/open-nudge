@@ -73,6 +73,7 @@ import helium314.keyboard.settings.SettingsActivity as HeliBoardSettingsActivity
 import io.github.nessuno6.opennudge.BuildConfig
 import io.github.nessuno6.opennudge.R
 import io.github.nessuno6.opennudge.core.GeminiFallbackClient
+import io.github.nessuno6.opennudge.core.IntelligenceSyncClient
 import io.github.nessuno6.opennudge.core.NudgeActionExecutor
 import io.github.nessuno6.opennudge.core.NudgeItem
 import io.github.nessuno6.opennudge.core.NudgeKind
@@ -121,6 +122,7 @@ private data class ServiceStatus(
     val photosGranted: Boolean = false,
     val siInstalled: Boolean = false,
     val siGranted: Boolean = false,
+    val intelSync: IntelligenceSyncClient.SyncPeerStatus = IntelligenceSyncClient.SyncPeerStatus(),
     val hasGeminiKey: Boolean = false,
     val maskedGeminiKey: String = "Not set",
     val geminiCallsToday: Int = 0,
@@ -198,6 +200,13 @@ fun OpenNudgeApp() {
             }
         } else {
             permLauncher.launch(NudgeKeyboardService.SI_PERMISSION)
+        }
+    }
+    val onOpenIntelligenceSync: () -> Unit = {
+        if (status.intelSync.permissionRequired) {
+            permLauncher.launch(IntelligenceSyncClient.PERMISSION_BES_DEVICES)
+        } else {
+            IntelligenceSyncClient.openPluginSettings(context)
         }
     }
     val onSaveGeminiKey: () -> Unit = {
@@ -297,6 +306,7 @@ fun OpenNudgeApp() {
                         onRequestContacts = onRequestContacts,
                         onRequestPhotos = onRequestPhotos,
                         onRequestSiPermission = onRequestSiPermission,
+                        onOpenIntelligenceSync = onOpenIntelligenceSync,
                         onSimulate = onSimulate,
                         onExecuteNudge = onExecuteNudge,
                         onUpdateSettings = onUpdateSettings,
@@ -363,6 +373,7 @@ fun OpenNudgeApp() {
                         onRequestContacts = onRequestContacts,
                         onRequestPhotos = onRequestPhotos,
                         onRequestSiPermission = onRequestSiPermission,
+                        onOpenIntelligenceSync = onOpenIntelligenceSync,
                         onSimulate = onSimulate,
                         onExecuteNudge = onExecuteNudge,
                         onUpdateSettings = onUpdateSettings,
@@ -535,6 +546,7 @@ private fun MenuDetailPane(
     onRequestContacts: () -> Unit,
     onRequestPhotos: () -> Unit,
     onRequestSiPermission: () -> Unit,
+    onOpenIntelligenceSync: () -> Unit,
     onSimulate: (String, String) -> Unit,
     onExecuteNudge: (NudgeItem) -> Unit,
     onUpdateSettings: ((NudgeSettings) -> NudgeSettings) -> Unit,
@@ -637,12 +649,42 @@ private fun MenuDetailPane(
                         }
                     }
 
+                    item(key = "ai-intel-sync") {
+                        OneUiSectionLabel("Tier 2 · Intelligence Sync plugin")
+                        OneUiCardGroup {
+                            SimpleSwitchRow(
+                                title = "Intelligence Sync peer offload",
+                                summary = "Offloads ambiguous cues E2EE to your paired charging Galaxy Tab / PC or local System Intelligence LLM before any cloud API.",
+                                checked = settings.intelligenceSyncEnabled,
+                                onCheckedChange = { checked -> onUpdateSettings { it.copy(intelligenceSyncEnabled = checked) } },
+                            )
+                            OneUiListRow(
+                                title = "Intelligence Sync plugin",
+                                summary = status.intelSync.summaryLine(),
+                                leadingIcon = painterResource(R.drawable.oui_ic_summarize_notification),
+                                showDivider = settings.intelligenceSyncEnabled,
+                                onClick = onOpenIntelligenceSync,
+                            )
+                            if (settings.intelligenceSyncEnabled) {
+                                SimpleSwitchRow(
+                                    title = "Allow CloudSync peer relay",
+                                    summary = "Lets Intelligence Sync reach your paired charging device when away from Wi-Fi",
+                                    checked = settings.intelligenceSyncAllowInternet,
+                                    showDivider = false,
+                                    onCheckedChange = { checked ->
+                                        onUpdateSettings { it.copy(intelligenceSyncAllowInternet = checked) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
                     item(key = "ai-gemini-last-resort") {
                         OneUiSectionLabel("Tier 3 · Last-resort Gemini API (optional)")
                         OneUiCardGroup {
                             SimpleSwitchRow(
                                 title = "Use Gemini API only if strictly necessary",
-                                summary = "Off by default. Only called when all local engines find nothing on an ambiguous question. PII is redacted locally and store=false.",
+                                summary = "Off by default. Only called if both Nano-Net v2 and Intelligence Sync find nothing. PII is redacted locally and store=false.",
                                 checked = settings.geminiFallbackEnabled,
                                 showDivider = true,
                                 onCheckedChange = { checked -> onUpdateSettings { it.copy(geminiFallbackEnabled = checked) } },
@@ -686,36 +728,6 @@ private fun MenuDetailPane(
                                             onClick = { onUpdateSettings { it.copy(geminiModel = model) } },
                                         )
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "ai-lan") {
-                        OneUiSectionLabel("Tier 2 · Private LAN / WireGuard server")
-                        OneUiCardGroup {
-                            SimpleSwitchRow(
-                                title = "Self-hosted server fallback",
-                                summary = "Checked before any cloud API if local Nano-Net v2 returns empty",
-                                checked = settings.hybridEnabled,
-                                showDivider = settings.hybridEnabled,
-                                onCheckedChange = { checked -> onUpdateSettings { it.copy(hybridEnabled = checked) } },
-                            )
-                            if (settings.hybridEnabled) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    OneUiLabeledField(
-                                        label = "OpenAI-compatible endpoint",
-                                        value = settings.remoteEndpointUrl,
-                                        onValueChange = { v -> onUpdateSettings { it.copy(remoteEndpointUrl = v) } },
-                                    )
-                                    OneUiLabeledField(
-                                        label = "Model name",
-                                        value = settings.remoteModelName,
-                                        onValueChange = { v -> onUpdateSettings { it.copy(remoteModelName = v) } },
-                                    )
                                 }
                             }
                         }
@@ -1133,6 +1145,7 @@ private fun checkServiceStatus(context: Context): ServiceStatus {
         photosGranted = photosGranted,
         siInstalled = siInstalled,
         siGranted = siGranted,
+        intelSync = IntelligenceSyncClient.queryStatus(context),
         hasGeminiKey = GeminiFallbackClient.hasApiKey(context),
         maskedGeminiKey = GeminiFallbackClient.maskedKey(context),
         geminiCallsToday = GeminiFallbackClient.todayCallCount(context),

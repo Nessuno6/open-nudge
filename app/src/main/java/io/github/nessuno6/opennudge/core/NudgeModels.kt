@@ -45,12 +45,10 @@ data class NudgeSettings(
     val neuralModelEnabled: Boolean = true,
     val neuralThreshold: Float = 0.50f,
     val showNudgeStrip: Boolean = true,
-    // Tier 2: Optional self-hosted LAN/WireGuard server
-    val hybridEnabled: Boolean = false,
-    val remoteEndpointUrl: String = "",
-    val remoteModelName: String = "qwen2.5:7b",
-    val remoteApiKey: String = "",
-    // Tier 3: Optional Google Gemini API key — strictly last-resort when all local engines cannot resolve
+    // Tier 2: Better Ecosystem Services Intelligence Sync Plugin (paired charging peer / local SI LLM)
+    val intelligenceSyncEnabled: Boolean = true,
+    val intelligenceSyncAllowInternet: Boolean = true,
+    // Tier 3: Optional Google Gemini API key — strictly last-resort when all local & peer engines cannot resolve
     val geminiFallbackEnabled: Boolean = false,
     val geminiModel: String = "gemini-helium",
     val geminiDailyLimit: Int = 15,

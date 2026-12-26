@@ -18,11 +18,14 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES" />
+    <uses-permission android:name="com.deangelis.betterecosystemservices.permission.ACCESS_CONNECTED_DEVICES" />
 
     <queries>
         <package android:name="com.nessuno6.systemintelligence" />
         <package android:name="com.nessuno6.jarvis" />
         <package android:name="com.nessuno6.mycollection" />
+        <package android:name="com.deangelis.betterecosystemservices" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.intelligence" />
         <intent>
             <action android:name="android.view.InputMethod" />
         </intent>

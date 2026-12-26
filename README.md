@@ -11,9 +11,9 @@
 - **Local-Only Autofill Vault**: Email, phone, address, and optional IBAN suggested only when asked; never leaves the device.
 - **Trained On-Device AI (`OpenNudge Nano-Net v2`)**: 16-class bilingual (EN + IT) INT8 neural network (`466,104` params, **456.5 KB** in `app/src/main/assets/opennudge_nanonet_v2.bin`, trained via `ml/train_nudge_model.py`, ONNX exported to `ml/opennudge_nanonet_v2.onnx`) with built-in OTP, banking, and prompt-injection suppression.
 
-## Optional Strictly-Necessary Fallbacks (Off by Default)
-- **Tier 2 (Private LAN / WireGuard Server)**: Only queried if Tier 1 returns zero cues on a genuine ambiguous question.
-- **Tier 3 (Google Gemini API Key)**: Off by default. Key encrypted at rest with **Android Keystore AES-256-GCM**; calls the Gemini Interactions API v1 (`gemini-helium` / `gemini-3.5-flash-lite`) with `store=false` (zero retention), local PII redaction, and a strict daily cap — **never called** when local engines resolve the message or detect noise/OTP/injections.
+## Optional Strictly-Necessary Fallbacks
+- **Tier 2 (Better Ecosystem Services · Intelligence Sync Plugin)**: Automatically offloads ambiguous cues end-to-end encrypted (`intel_run_llm`) to your paired charging Galaxy Tab / Windows PC GPU or local System Intelligence LLM (Gemini Nano / Qwen) — zero manual IP/LAN setup.
+- **Tier 3 (Google Gemini API Key)**: Off by default. Key encrypted at rest with **Android Keystore AES-256-GCM**; calls the Gemini Interactions API v1 (`gemini-helium` / `gemini-3.5-flash-lite`) with `store=false` (zero retention), local PII redaction, and a strict daily cap — **never called** when local engines or Intelligence Sync resolve the message or detect noise/OTP/injections.
 
 ## Built on HeliBoard v4.2 + Monochrome One UI 9
 - Full **HeliBoard v4.2** (`:heliboard`): 80+ languages, native C++ dictionary (`libjni_latinime.so`), glide typing, clipboard history, emoji search, floating/split/one-handed modes, customizable toolbar, and themes.
