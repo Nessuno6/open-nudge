@@ -49,6 +49,8 @@ private constructor(val themeId: Int, @JvmField val mStyleId: Int) {
         const val STYLE_ROUNDED = "Rounded"
 
         // new themes that are just colors
+        const val THEME_ONEUI_LIGHT = "oneui_light"
+        const val THEME_ONEUI_DARK = "oneui_dark"
         const val THEME_LIGHT = "light"
         const val THEME_HOLO_WHITE = "holo_white"
         const val THEME_DARK = "dark"
@@ -66,6 +68,8 @@ private constructor(val themeId: Int, @JvmField val mStyleId: Int) {
         const val THEME_SAND = "sand"
         const val THEME_VIOLETTE = "violette"
         fun getAvailableDefaultColors(prefs: SharedPreferences, isNight: Boolean) = listOfNotNull(
+            if (!isNight) THEME_ONEUI_LIGHT else null,
+            THEME_ONEUI_DARK,
             if (!isNight) THEME_LIGHT else null, THEME_DARK,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) THEME_DYNAMIC else null,
             if (prefs.getString(Settings.PREF_THEME_STYLE, Defaults.PREF_THEME_STYLE) == STYLE_HOLO) THEME_HOLO_WHITE else null,
@@ -148,6 +152,30 @@ private constructor(val themeId: Int, @JvmField val mStyleId: Int) {
             val hasBorders = prefs.getBoolean(Settings.PREF_THEME_KEY_BORDERS, Defaults.PREF_THEME_KEY_BORDERS)
             val backgroundImage = Settings.readUserBackgroundImage(context, isNight)
             return when (themeName) {
+                THEME_ONEUI_LIGHT -> DefaultColors(
+                    themeStyle,
+                    hasBorders,
+                    "#387AFF".toColorInt(),
+                    "#EAECEF".toColorInt(),
+                    "#FCFCFF".toColorInt(),
+                    "#D8DCE3".toColorInt(),
+                    "#FCFCFF".toColorInt(),
+                    "#17171A".toColorInt(),
+                    "#73767E".toColorInt(),
+                    keyboardBackground = backgroundImage
+                )
+                THEME_ONEUI_DARK -> DefaultColors(
+                    themeStyle,
+                    hasBorders,
+                    "#528BFF".toColorInt(),
+                    "#121214".toColorInt(),
+                    "#2B2B2E".toColorInt(),
+                    "#1F1F22".toColorInt(),
+                    "#2B2B2E".toColorInt(),
+                    "#FCFCFF".toColorInt(),
+                    "#9A9AA0".toColorInt(),
+                    keyboardBackground = backgroundImage
+                )
                 THEME_DYNAMIC -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) DynamicColors(context, themeStyle, hasBorders, backgroundImage)
                     else getThemeColors(THEME_LIGHT, themeStyle, context, prefs, isNight)

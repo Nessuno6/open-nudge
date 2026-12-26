@@ -14,8 +14,8 @@ android {
         consumerProguardFiles("proguard-rules.pro")
 
         buildConfigField("String", "APPLICATION_ID", "\"io.github.nessuno6.opennudge\"")
-        buildConfigField("int", "VERSION_CODE", "230")
-        buildConfigField("String", "VERSION_NAME", "\"2.3.0\"")
+        buildConfigField("int", "VERSION_CODE", "240")
+        buildConfigField("String", "VERSION_NAME", "\"2.4.0\"")
 
         ndk {
             abiFilters.clear()

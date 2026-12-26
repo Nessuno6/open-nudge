@@ -28,11 +28,13 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import helium314.keyboard.event.Event
 import helium314.keyboard.latin.LatinIME
 import helium314.keyboard.latin.common.Constants
+import io.github.nessuno6.opennudge.core.ClipboardEntry
 import io.github.nessuno6.opennudge.core.NudgeActionExecutor
 import io.github.nessuno6.opennudge.core.NudgeItem
 import io.github.nessuno6.opennudge.core.NudgeKind
 import io.github.nessuno6.opennudge.core.NudgeRepository
 import io.github.nessuno6.opennudge.core.NudgeSource
+import io.github.nessuno6.opennudge.core.SharedClipboardManager
 import io.github.nessuno6.opennudge.core.WritingAssistClient
 import io.github.nessuno6.opennudge.ui.oneui.OneUiTheme
 import kotlinx.coroutines.Dispatchers
@@ -46,15 +48,9 @@ data class KeyboardPhoto(
 )
 
 /**
- * OpenNudge Keyboard built directly on top of **HeliBoard v4.2** (GPL-3.0 / AOSP LatinIME).
- *
- * - Typing engine, native C++ dictionary (`libjni_latinime.so`), 80+ languages, glide typing,
- *   clipboard history, emoji search, customizable toolbar, floating/split/one-handed modes,
- *   themes, and haptics all run natively from `helium314.keyboard.latin.LatinIME`.
- * - OpenNudge injects a calm, monochrome One UI 9 Now Nudge strip + inline photo picker
- *   (System Intelligence semantic NPU search + MediaStore `commitContent`) + Ask Jarvis pill
- *   directly at index 0 of `main_keyboard_frame` above HeliBoard's suggestion strip, keeping
- *   `InputView` untouched so floating, split, and resize modes work natively.
+ * OpenNudge Keyboard built on **HeliBoard v4.2** with Samsung Keyboard One UI 9 styling,
+ * Galaxy AI bluish-gradient Writing Assist (AICore via System Intelligence),
+ * shared cross-device Clipboard History + instant Paste pill, and local-first Magic Cue.
  */
 class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner {
 
@@ -68,10 +64,16 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private var currentEditorInfo: EditorInfo? = null
     private var nudgeHeaderView: ComposeView? = null
 
+    private fun safeLifecycleEvent(event: Lifecycle.Event) {
+        if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
+        runCatching { lifecycleRegistry.handleLifecycleEvent(event) }
+    }
+
     override fun onCreate() {
         savedStateRegistryController.performRestore(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        safeLifecycleEvent(Lifecycle.Event.ON_CREATE)
         NudgeRepository.init(this)
+        SharedClipboardManager.init(this)
         super.onCreate()
     }
 
@@ -102,6 +104,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
                         onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
                         onReadActiveText = { readActiveInputText() },
+                        onPasteClipboard = { entry -> pasteClipboardEntry(entry) },
                         onRunWritingAssist = { mode, text, tone, length ->
                             WritingAssistClient.run(
                                 context = this@NudgeKeyboardService,
@@ -139,9 +142,10 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         currentEditorInfo = editorInfo
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        safeLifecycleEvent(Lifecycle.Event.ON_START)
+        safeLifecycleEvent(Lifecycle.Event.ON_RESUME)
         super.onStartInputView(editorInfo, restarting)
+        SharedClipboardManager.refreshFromSystem(this)
 
         val before = currentInputConnection?.getTextBeforeCursor(200, 0)?.toString().orEmpty()
         if (before.length >= 6) {
@@ -168,13 +172,18 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            safeLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
         super.onFinishInputView(finishingInput)
     }
 
     override fun onDestroy() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        // Call super.onDestroy() FIRST because InputMethodService.onDestroy() triggers
+        // finishViews() -> onFinishInputView(); destroying LifecycleRegistry before super
+        // caused IllegalStateException on IME switch.
         super.onDestroy()
+        safeLifecycleEvent(Lifecycle.Event.ON_DESTROY)
     }
 
     private fun readActiveInputText(): String {
@@ -201,6 +210,27 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         }
         ic.commitText(newText, 1)
         ic.endBatchEdit()
+    }
+
+    private fun pasteClipboardEntry(entry: ClipboardEntry): Boolean {
+        val uriStr = entry.imageUri
+        if (!uriStr.isNullOrBlank()) {
+            val photo = KeyboardPhoto(
+                uri = Uri.parse(uriStr),
+                displayName = "clipboard.png",
+                mimeType = entry.mimeType,
+                thumbnail = SharedClipboardManager.thumbnailFor(entry.id),
+            )
+            val ok = commitPhoto(photo)
+            if (ok) SharedClipboardManager.dismissSuggestion()
+            return ok
+        }
+        if (entry.text.isNotEmpty()) {
+            currentInputConnection?.commitText(entry.text, 1)
+            SharedClipboardManager.dismissSuggestion()
+            return true
+        }
+        return false
     }
 
     private fun executeNudge(nudge: NudgeItem) {
@@ -260,10 +290,6 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         }.getOrDefault(false)
     }
 
-    /**
-     * Searches System Intelligence's on-device NPU semantic photo index first when connected,
-     * and merges / falls back seamlessly to local Android MediaStore photos.
-     */
     private suspend fun loadPhotosWithSiFallback(query: String?): List<KeyboardPhoto> = withContext(Dispatchers.IO) {
         val results = mutableListOf<KeyboardPhoto>()
         val seenUris = mutableSetOf<String>()

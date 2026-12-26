@@ -81,6 +81,7 @@ import io.github.nessuno6.opennudge.core.NudgeRepository
 import io.github.nessuno6.opennudge.core.NudgeSettings
 import io.github.nessuno6.opennudge.core.NudgeSource
 import io.github.nessuno6.opennudge.core.OnDeviceNudgeModel
+import io.github.nessuno6.opennudge.core.SharedClipboardManager
 import io.github.nessuno6.opennudge.ime.NudgeKeyboardService
 import io.github.nessuno6.opennudge.service.NudgeAccessibilityService
 import io.github.nessuno6.opennudge.service.NudgeNotificationListener
@@ -594,12 +595,43 @@ private fun MenuDetailPane(
                         OneUiSectionLabel("Proactive cue strip")
                         OneUiCardGroup {
                             SimpleSwitchRow(
-                                title = "Show cue strip above keys",
-                                summary = "Displays local Magic Cue & Now Nudge pills above HeliBoard",
+                                title = "Show cue & Writing Assist strip",
+                                summary = "Displays Samsung-style Paste pill, Writing Assist (AICore), and Magic Cue pills above keys",
                                 checked = settings.showNudgeStrip,
                                 showDivider = false,
                                 onCheckedChange = { checked -> onUpdateSettings { it.copy(showNudgeStrip = checked) } },
                             )
+                        }
+                    }
+
+                    item(key = "kb-shared-clipboard") {
+                        val clipSyncEnabled by SharedClipboardManager.syncEnabled.collectAsState()
+                        val clipRoom by SharedClipboardManager.syncRoomKey.collectAsState()
+                        val clipStatus by SharedClipboardManager.lastSyncStatus.collectAsState()
+                        val clipCount = SharedClipboardManager.history.collectAsState().value.size
+                        val ctx = LocalContext.current
+
+                        OneUiSectionLabel("Shared clipboard history")
+                        OneUiCardGroup {
+                            SimpleSwitchRow(
+                                title = "Sync clipboard across devices (Wi-Fi)",
+                                summary = "$clipCount item(s) · $clipStatus · AES-256-GCM encrypted, skips OTPs & passwords",
+                                checked = clipSyncEnabled,
+                                showDivider = clipSyncEnabled,
+                                onCheckedChange = { SharedClipboardManager.setSyncEnabled(ctx, it) },
+                            )
+                            if (clipSyncEnabled) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OneUiLabeledField(
+                                        label = "Shared sync key (set identical value on phone & tablet)",
+                                        value = clipRoom,
+                                        onValueChange = { SharedClipboardManager.setSyncRoomKey(ctx, it) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
