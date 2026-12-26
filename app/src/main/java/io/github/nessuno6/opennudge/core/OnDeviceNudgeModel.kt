@@ -1,6 +1,11 @@
 package io.github.nessuno6.opennudge.core
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import androidx.core.content.ContextCompat
+import io.github.nessuno6.opennudge.ime.NudgeKeyboardService
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -9,19 +14,19 @@ import kotlin.math.exp
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin INT8 quantized inference runtime for **OpenNudge Nano-Net v2** (16-class).
+ * Client for **OpenNudge Nano-Net v2** (16-class INT8 neural classifier).
  *
- * Covers Pixel Magic Cue + Samsung Now Nudge + Proactive Assistance intents in EN & IT:
- * Calendar add & conflict check, Contacts lookup, Travel/Booking recall, Inline Photos,
- * Maps, Timers/Reminders, Personal Autofill (email/phone/address/IBAN), Math/Split-bill,
- * Quick Replies, and strict OTP/Noise/Prompt-Injection suppression — in <1 ms offline on CPU.
+ * All custom ML models are hosted centrally inside **System Intelligence**
+ * (`com.nessuno6.systemintelligence.provider` → `classify_nudge`, <1.5 ms Binder IPC)
+ * so OpenNudge stays lightweight with zero duplicated model binaries.
+ * Also supports direct stream loading (`loadFromStream`) for JVM unit tests.
  */
 object OnDeviceNudgeModel {
 
     const val ASSET_NAME = "opennudge_nanonet_v2.bin"
-    const val MODEL_NAME = "OpenNudge Nano-Net v2"
+    const val MODEL_NAME = "OpenNudge Nano-Net v2 (System Intelligence)"
 
-    private const val EXPECTED_MAGIC = 0x324E4E4F // "ONN2" little-endian
+    private const val EXPECTED_MAGIC = 0x324E4E4F // "ONN2"
     private val WORD_REGEX = Regex("[a-z0-9àèéìòóù']+")
     private val TIME_REGEX = Regex("""\b(\d{1,2}:\d{2}|\d{1,2}\s*(am|pm)|alle\s+\d{1,2})\b""")
     private val DIGIT_REGEX = Regex("""\d""")
@@ -57,6 +62,7 @@ object OnDeviceNudgeModel {
 
     data class ModelTelemetry(
         val loaded: Boolean = false,
+        val hostedInSystemIntelligence: Boolean = false,
         val modelName: String = MODEL_NAME,
         val paramCount: Int = 0,
         val sizeBytes: Int = 0,
@@ -88,7 +94,11 @@ object OnDeviceNudgeModel {
                 hidden2 * numClasses + numClasses
     }
 
+    @Volatile private var appContext: Context? = null
     @Volatile private var weights: Weights? = null
+    @Volatile private var siHosted: Boolean = false
+    @Volatile private var siParamCount: Int = 0
+    @Volatile private var siSizeBytes: Int = 0
     @Volatile private var lastLatencyMicros: Long = 0L
     @Volatile private var totalInferences: Long = 0L
     @Volatile private var localResolvedCount: Long = 0L
@@ -97,56 +107,46 @@ object OnDeviceNudgeModel {
     fun recordLocalHit() { localResolvedCount += 1L }
     fun recordApiFallback() { apiFallbackCount += 1L }
 
+    /** Probes System Intelligence's hosted Nano-Net v2 model (zero local duplicate asset). */
     fun loadFromAssets(context: Context): Boolean {
-        if (weights != null) return true
-        return runCatching {
-            context.applicationContext.assets.open(ASSET_NAME).use { loadFromStream(it) }
-        }.getOrDefault(false)
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (ContextCompat.checkSelfPermission(ctx, NudgeKeyboardService.SI_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+            val probe = querySystemIntelligence(ctx, "hello")
+            if (probe != null) return true
+        }
+        return false
     }
 
+    /** Direct binary loader retained for JVM unit tests against System Intelligence's model asset. */
     fun loadFromStream(stream: InputStream): Boolean {
         val raw = stream.readBytes()
         if (raw.size < 24) return false
         val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        if (buf.int != EXPECTED_MAGIC) return false
-        if (buf.int != 2) return false
+        if (buf.int != EXPECTED_MAGIC || buf.int != 2) return false
         val numBuckets = buf.int
         val hidden1 = buf.int
         val hidden2 = buf.int
         val numClasses = buf.int
-        if (numBuckets <= 0 || hidden1 <= 0 || hidden2 <= 0 || numClasses != IntentClass.entries.size) {
-            return false
-        }
+        if (numBuckets <= 0 || hidden1 <= 0 || hidden2 <= 0 || numClasses != IntentClass.entries.size) return false
 
         fun readFloats(n: Int): FloatArray = FloatArray(n) { buf.float }
         fun readBytes(n: Int): ByteArray = ByteArray(n).also { buf.get(it) }
-
-        val scales1 = readFloats(hidden1)
-        val b1 = readFloats(hidden1)
-        val qW1 = readBytes(numBuckets * hidden1)
-
-        val scales2 = readFloats(hidden2)
-        val b2 = readFloats(hidden2)
-        val qW2 = readBytes(hidden1 * hidden2)
-
-        val scales3 = readFloats(numClasses)
-        val b3 = readFloats(numClasses)
-        val qW3 = readBytes(hidden2 * numClasses)
 
         weights = Weights(
             numBuckets = numBuckets,
             hidden1 = hidden1,
             hidden2 = hidden2,
             numClasses = numClasses,
-            scales1 = scales1,
-            b1 = b1,
-            qW1 = qW1,
-            scales2 = scales2,
-            b2 = b2,
-            qW2 = qW2,
-            scales3 = scales3,
-            b3 = b3,
-            qW3 = qW3,
+            scales1 = readFloats(hidden1),
+            b1 = readFloats(hidden1),
+            qW1 = readBytes(numBuckets * hidden1),
+            scales2 = readFloats(hidden2),
+            b2 = readFloats(hidden2),
+            qW2 = readBytes(hidden1 * hidden2),
+            scales3 = readFloats(numClasses),
+            b3 = readFloats(numClasses),
+            qW3 = readBytes(hidden2 * numClasses),
             sizeBytes = raw.size,
         )
         return true
@@ -155,10 +155,11 @@ object OnDeviceNudgeModel {
     fun telemetry(): ModelTelemetry {
         val w = weights
         return ModelTelemetry(
-            loaded = w != null,
+            loaded = siHosted || w != null,
+            hostedInSystemIntelligence = siHosted,
             modelName = MODEL_NAME,
-            paramCount = w?.paramCount ?: 0,
-            sizeBytes = w?.sizeBytes ?: 0,
+            paramCount = if (siHosted) siParamCount else (w?.paramCount ?: 0),
+            sizeBytes = if (siHosted) siSizeBytes else (w?.sizeBytes ?: 0),
             lastLatencyMicros = lastLatencyMicros,
             totalInferences = totalInferences,
             localResolvedCount = localResolvedCount,
@@ -167,19 +168,50 @@ object OnDeviceNudgeModel {
     }
 
     fun predict(text: String): Prediction? {
+        // 1. Primary: Query model hosted centrally inside System Intelligence
+        val ctx = appContext
+        if (ctx != null &&
+            ContextCompat.checkSelfPermission(ctx, NudgeKeyboardService.SI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        ) {
+            querySystemIntelligence(ctx, text)?.let { return it }
+        }
+
+        // 2. Direct in-process weights (used by JVM unit tests)
         val w = weights ?: return null
+        return predictInProcess(w, text)
+    }
+
+    private fun querySystemIntelligence(context: Context, text: String): Prediction? {
+        val b = runCatching {
+            val extras = Bundle().apply { putString("text", text) }
+            context.contentResolver.call(
+                Uri.parse("content://${NudgeKeyboardService.SI_AUTHORITY}"),
+                "classify_nudge",
+                text,
+                extras,
+            )
+        }.getOrNull() ?: return null
+        if (!b.getBoolean("ok", false)) return null
+        val scores = b.getFloatArray("scores") ?: return null
+        if (scores.size != IntentClass.entries.size) return null
+        val latencyUs = b.getLong("latency_us", 500L).coerceAtLeast(1L)
+        siHosted = true
+        siParamCount = b.getInt("param_count", 466_104)
+        siSizeBytes = b.getInt("size_bytes", 467_416)
+        lastLatencyMicros = latencyUs
+        totalInferences += 1L
+        return Prediction(scores, latencyUs, true)
+    }
+
+    private fun predictInProcess(w: Weights, text: String): Prediction {
         val t0 = System.nanoTime()
         val features = extractHashedFeatures(text, w.numBuckets)
-        if (features.isEmpty()) {
-            return Prediction(FloatArray(w.numClasses), 0L, true)
-        }
+        if (features.isEmpty()) return Prediction(FloatArray(w.numClasses), 1L, true)
 
         val h1 = FloatArray(w.hidden1)
         for ((bucket, value) in features) {
             val rowOffset = bucket * w.hidden1
-            for (j in 0 until w.hidden1) {
-                h1[j] += value * w.qW1[rowOffset + j].toFloat()
-            }
+            for (j in 0 until w.hidden1) h1[j] += value * w.qW1[rowOffset + j].toFloat()
         }
         for (j in 0 until w.hidden1) {
             val v = h1[j] * w.scales1[j] + w.b1[j]
@@ -191,9 +223,7 @@ object OnDeviceNudgeModel {
             val act = h1[i]
             if (act == 0f) continue
             val rowOffset = i * w.hidden2
-            for (j in 0 until w.hidden2) {
-                h2[j] += act * w.qW2[rowOffset + j].toFloat()
-            }
+            for (j in 0 until w.hidden2) h2[j] += act * w.qW2[rowOffset + j].toFloat()
         }
         for (j in 0 until w.hidden2) {
             val v = h2[j] * w.scales2[j] + w.b2[j]
@@ -205,9 +235,7 @@ object OnDeviceNudgeModel {
             val act = h2[i]
             if (act == 0f) continue
             val rowOffset = i * w.numClasses
-            for (j in 0 until w.numClasses) {
-                out[j] += act * w.qW3[rowOffset + j].toFloat()
-            }
+            for (j in 0 until w.numClasses) out[j] += act * w.qW3[rowOffset + j].toFloat()
         }
         for (j in 0 until w.numClasses) {
             val logit = (out[j] * w.scales3[j] + w.b3[j]).coerceIn(-30f, 30f)
@@ -222,8 +250,7 @@ object OnDeviceNudgeModel {
 
     internal fun fnv1a32(text: String): Int {
         var h = 0x811C9DC5.toInt()
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        for (b in bytes) {
+        for (b in text.toByteArray(Charsets.UTF_8)) {
             h = h xor (b.toInt() and 0xFF)
             h *= 0x01000193
         }
@@ -246,20 +273,14 @@ object OnDeviceNudgeModel {
         val words = WORD_REGEX.findAll(clean).map { it.value }.toList()
         for (i in words.indices) {
             addFeat("w:${words[i]}", 1.45f)
-            if (i + 1 < words.size) {
-                addFeat("b:${words[i]}_${words[i + 1]}", 1.25f)
-            }
+            if (i + 1 < words.size) addFeat("b:${words[i]}_${words[i + 1]}", 1.25f)
         }
 
         val capped = if (clean.length > 220) clean.substring(0, 220) else clean
         val padded = "^$capped$"
         val n = padded.length
-        for (i in 0 until n - 2) {
-            addFeat("c3:${padded.substring(i, i + 3)}", 0.55f)
-        }
-        for (i in 0 until n - 3) {
-            addFeat("c4:${padded.substring(i, i + 4)}", 0.65f)
-        }
+        for (i in 0 until n - 2) addFeat("c3:${padded.substring(i, i + 3)}", 0.55f)
+        for (i in 0 until n - 3) addFeat("c4:${padded.substring(i, i + 4)}", 0.65f)
 
         if (clean.contains('?')) addFeat("s:qmark", 1.4f)
         if (TIME_REGEX.containsMatchIn(clean)) addFeat("s:time", 1.5f)
@@ -273,9 +294,7 @@ object OnDeviceNudgeModel {
         val norm = sqrt(normSq).toFloat()
         if (norm > 1e-8f) {
             val inv = 1f / norm
-            for (entry in counts.entries) {
-                entry.setValue(entry.value * inv)
-            }
+            for (entry in counts.entries) entry.setValue(entry.value * inv)
         }
         return counts
     }

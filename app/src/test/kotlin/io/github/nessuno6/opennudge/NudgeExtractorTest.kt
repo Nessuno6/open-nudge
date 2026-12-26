@@ -23,6 +23,8 @@ class NudgeExtractorTest {
         @BeforeClass
         fun loadTrainedModel() {
             val candidates = listOf(
+                File("../../system-intelligence/app/src/main/assets/${OnDeviceNudgeModel.ASSET_NAME}"),
+                File("../system-intelligence/app/src/main/assets/${OnDeviceNudgeModel.ASSET_NAME}"),
                 File("src/main/assets/${OnDeviceNudgeModel.ASSET_NAME}"),
                 File("app/src/main/assets/${OnDeviceNudgeModel.ASSET_NAME}"),
             )

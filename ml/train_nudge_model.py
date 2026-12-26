@@ -871,7 +871,9 @@ def main() -> None:
         if old.exists():
             old.unlink()
 
-    bin_path = repo_root / "app" / "src" / "main" / "assets" / "opennudge_nanonet_v2.bin"
+    # All custom models live centrally inside System Intelligence assets
+    si_assets = repo_root.parent / "system-intelligence" / "app" / "src" / "main" / "assets"
+    bin_path = (si_assets if si_assets.parent.exists() else (repo_root / "app" / "src" / "main" / "assets")) / "opennudge_nanonet_v2.bin"
     q_info = export_quantized_bin(bin_path, trainer.W1, trainer.b1, trainer.W2, trainer.b2, trainer.W3, trainer.b3)
     int8_val = evaluate(q_info["qW1"], trainer.b1, q_info["qW2"], trainer.b2, q_info["qW3"], trainer.b3, X_val, Y_val)
 

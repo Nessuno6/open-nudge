@@ -606,19 +606,23 @@ private fun MenuDetailPane(
 
                 MenuSection.MODEL -> {
                     item(key = "ai-local") {
-                        OneUiSectionLabel("Tier 1 · On-device neural model")
+                        OneUiSectionLabel("Tier 1 · System Intelligence & AICore")
                         OneUiCardGroup {
                             SimpleSwitchRow(
-                                title = "OpenNudge Nano-Net v2 (16-class)",
+                                title = "OpenNudge Nano-Net v2 (System Intelligence)",
                                 summary = if (telemetry.loaded) {
                                     val kb = telemetry.sizeBytes / 1024
                                     val latency = if (telemetry.lastLatencyMicros > 0) "${telemetry.lastLatencyMicros / 1000f} ms" else "<1 ms"
-                                    "INT8 · ${telemetry.paramCount / 1000}K params · ${kb} KB · $latency"
+                                    "Hosted in System Intelligence · ${telemetry.paramCount / 1000}K params · ${kb} KB · $latency"
                                 } else {
-                                    "16-class EN/IT proactive intent & anti-injection classifier"
+                                    "Hosted centrally in System Intelligence (connect SI in Context & privacy)"
                                 },
                                 checked = settings.neuralModelEnabled,
                                 onCheckedChange = { checked -> onUpdateSettings { it.copy(neuralModelEnabled = checked) } },
+                            )
+                            OneUiListRow(
+                                title = "Writing Assist · AICore (Gemini Nano)",
+                                summary = "Spelling & grammar, Writing style, Summarise, Bullet point, Table & Composer run on-device via System Intelligence → AICore",
                             )
                             OneUiListRow(
                                 title = "Local-first resolution",

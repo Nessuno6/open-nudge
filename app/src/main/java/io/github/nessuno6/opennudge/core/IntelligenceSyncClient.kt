@@ -183,7 +183,7 @@ object IntelligenceSyncClient {
             null
         }
 
-        // 2. System Intelligence broker (`run_local_llm` with `prefer_peer_offload = true` + local Gemini Nano/Qwen fallback)
+        // 2. System Intelligence broker (`run_local_llm` with `prefer_peer_offload = true`, NO heavy local Qwen fallback on battery)
         if ((bundle == null || !bundle.getBoolean("ok", false)) &&
             ContextCompat.checkSelfPermission(context, NudgeKeyboardService.SI_PERMISSION) == PackageManager.PERMISSION_GRANTED
         ) {
@@ -192,7 +192,7 @@ object IntelligenceSyncClient {
                     putString("system", systemPrompt)
                     putString("prompt", redactedText)
                     putBoolean("prefer_peer_offload", true)
-                    putBoolean("allow_local_fallback", true)
+                    putBoolean("allow_local_fallback", false)
                     putBoolean("allow_internet_offload", allowInternetRelay)
                 }
                 context.contentResolver.call(SI_PROVIDER_URI, "run_local_llm", redactedText, req)

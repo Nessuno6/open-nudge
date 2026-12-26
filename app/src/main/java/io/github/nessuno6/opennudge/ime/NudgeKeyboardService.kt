@@ -33,6 +33,7 @@ import io.github.nessuno6.opennudge.core.NudgeItem
 import io.github.nessuno6.opennudge.core.NudgeKind
 import io.github.nessuno6.opennudge.core.NudgeRepository
 import io.github.nessuno6.opennudge.core.NudgeSource
+import io.github.nessuno6.opennudge.core.WritingAssistClient
 import io.github.nessuno6.opennudge.ui.oneui.OneUiTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -99,6 +100,18 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                     NudgeStripOverlay(
                         hasJarvisInstalled = isPackageInstalled(JARVIS_PACKAGE),
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
+                        onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
+                        onReadActiveText = { readActiveInputText() },
+                        onRunWritingAssist = { mode, text, tone, length ->
+                            WritingAssistClient.run(
+                                context = this@NudgeKeyboardService,
+                                mode = mode,
+                                text = text,
+                                tone = tone,
+                                length = length,
+                                settings = NudgeRepository.settings.value,
+                            )
+                        },
                         onExecuteNudge = { nudge -> executeNudge(nudge) },
                         onLoadPhotos = { query -> loadPhotosWithSiFallback(query) },
                         onAttachPhoto = { photo -> commitPhoto(photo) },
@@ -162,6 +175,32 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     override fun onDestroy() {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
+    }
+
+    private fun readActiveInputText(): String {
+        val ic = currentInputConnection ?: return ""
+        val selected = ic.getSelectedText(0)?.toString()?.trim()
+        if (!selected.isNullOrEmpty()) return selected
+        val before = ic.getTextBeforeCursor(1600, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(600, 0)?.toString().orEmpty()
+        return (before + after).trim()
+    }
+
+    private fun replaceActiveInputText(newText: String) {
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)?.toString()
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText(newText, 1)
+            return
+        }
+        val before = ic.getTextBeforeCursor(1600, 0)?.length ?: 0
+        val after = ic.getTextAfterCursor(600, 0)?.length ?: 0
+        ic.beginBatchEdit()
+        if (before > 0 || after > 0) {
+            ic.deleteSurroundingText(before, after)
+        }
+        ic.commitText(newText, 1)
+        ic.endBatchEdit()
     }
 
     private fun executeNudge(nudge: NudgeItem) {
