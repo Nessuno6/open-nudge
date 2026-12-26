@@ -80,6 +80,13 @@ class KeyboardParser(private val params: KeyboardParams, private val context: Co
         }
         // rescale without changing keyboard height
         if (params.mId.element.takesFunctionalKeys) {
+            if (params.mId.element.isAlphaOrSymbol && params.mId.numberRowEnabled && keysInRows.size == 5) {
+                // Samsung One UI 9 proportion: slightly shorter number row (0.892x), taller letter/bottom rows (1.027x)
+                keysInRows.forEachIndexed { i, row ->
+                    val factor = if (i == 0) 0.892f else 1.027f
+                    row.forEach { it.mHeight *= factor }
+                }
+            }
             val bottomRowScale = Settings.getValues().mBottomRowScale
             val otherRowScale = (keysInRows.size - bottomRowScale) / (keysInRows.size - 1)
             keysInRows.forEachIndexed { i, row ->

@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -62,18 +61,28 @@ import io.github.nessuno6.opennudge.ui.oneui.RecoilKind
 import io.github.nessuno6.opennudge.ui.oneui.recoilClickable
 import kotlinx.coroutines.launch
 
-// Samsung One UI 9 Keyboard & Galaxy AI bluish gradient tokens (references/02-color.md §3)
+// Exact Samsung One UI 9 Keyboard & Galaxy AI bluish gradient tokens (measured from S25 Ultra Honeyboard)
 private val GalaxyAiCyan = Color(0xFF2FC6F5) // ONEUI-OK: Galaxy AI brand gradient
 private val GalaxyAiBlue = Color(0xFF3E6BFF) // ONEUI-OK: Galaxy AI brand gradient
 private val GalaxyAiViolet = Color(0xFF8A5CFF) // ONEUI-OK: Galaxy AI brand gradient
-private val SamsungToolbarLight = Color(0xFFF6F7FA) // ONEUI-OK: Samsung Keyboard toolbar light bg
-private val SamsungToolbarDark = Color(0xFF161618) // ONEUI-OK: Samsung Keyboard toolbar dark bg
-private val SamsungTrayLight = Color(0xFFE8EAEE) // ONEUI-OK: Samsung Keyboard tray light bg
-private val SamsungTrayDark = Color(0xFF121214) // ONEUI-OK: Samsung Keyboard tray dark bg
-private val PasteGlowLightStart = Color(0xFFE5F0FF) // ONEUI-OK: Samsung Paste pill soft bluish halo
-private val PasteGlowLightEnd = Color(0xFFEDF0FF) // ONEUI-OK: Samsung Paste pill soft bluish halo
-private val PasteGlowDarkStart = Color(0xFF172742) // ONEUI-OK: Samsung Paste pill dark bluish halo
-private val PasteGlowDarkEnd = Color(0xFF1B233A) // ONEUI-OK: Samsung Paste pill dark bluish halo
+private val SamsungToolbarLight = Color(0xFFF6F6F8) // ONEUI-OK: Samsung Honeyboard toolbar light bg
+private val SamsungToolbarDark = Color(0xFF17171A) // ONEUI-OK: Samsung Honeyboard toolbar dark bg
+private val SamsungToolbarHairlineLight = Color(0xFFE6E6EA) // ONEUI-OK: Samsung Honeyboard top divider
+private val SamsungToolbarHairlineDark = Color(0xFF26262A) // ONEUI-OK: Samsung Honeyboard top divider dark
+private val SamsungTrayLight = Color(0xFFE4E4E7) // ONEUI-OK: Samsung Honeyboard tray light bg
+private val SamsungTrayDark = Color(0xFF010102) // ONEUI-OK: Samsung Honeyboard tray dark bg
+private val SamsungIconTintLight = Color(0xFF252528) // ONEUI-OK: Samsung Honeyboard icon tint light
+private val SamsungIconTintDark = Color(0xFFEAEAEB) // ONEUI-OK: Samsung Honeyboard icon tint dark
+private val PasteGlowLightStart = Color(0xFFECECF9) // ONEUI-OK: Samsung Paste pill soft bluish fill
+private val PasteGlowLightEnd = Color(0xFFE2EBF9) // ONEUI-OK: Samsung Paste pill soft bluish fill
+private val PasteBorderLightTop = Color(0xFFD9E4FB) // ONEUI-OK: Samsung Paste pill luminous bluish rim
+private val PasteBorderLightBottom = Color(0xFFC8DCFB) // ONEUI-OK: Samsung Paste pill luminous bluish rim
+private val PasteAuraLight = Color(0x66C8DCFB) // ONEUI-OK: Samsung Paste pill soft outer aura
+private val PasteGlowDarkStart = Color(0xFF1A2540) // ONEUI-OK: Samsung Paste pill dark bluish fill
+private val PasteGlowDarkEnd = Color(0xFF162A44) // ONEUI-OK: Samsung Paste pill dark bluish fill
+private val PasteBorderDarkTop = Color(0xFF2E4A80) // ONEUI-OK: Samsung Paste pill dark bluish rim
+private val PasteBorderDarkBottom = Color(0xFF3A5C9E) // ONEUI-OK: Samsung Paste pill dark bluish rim
+private val PasteAuraDark = Color(0x333E6BFF) // ONEUI-OK: Samsung Paste pill dark outer aura
 private val GalaxyAiBgLightTop = Color(0xFFE2F3FF) // ONEUI-OK: Galaxy AI panel bluish glow
 private val GalaxyAiBgLightMid = Color(0xFFE9EEFF) // ONEUI-OK: Galaxy AI panel bluish glow
 private val GalaxyAiBgDarkTop = Color(0xFF0D223B) // ONEUI-OK: Galaxy AI panel dark bluish glow
@@ -113,17 +122,27 @@ fun NudgeStripOverlay(
     if (!settings.showNudgeStrip) return
 
     val toolbarBg = if (c.isDark) SamsungToolbarDark else SamsungToolbarLight
+    val toolbarHairline = if (c.isDark) SamsungToolbarHairlineDark else SamsungToolbarHairlineLight
+    val iconTint = if (c.isDark) SamsungIconTintDark else SamsungIconTintLight
     val trayBg = if (c.isDark) SamsungTrayDark else SamsungTrayLight
     val aiBorderBrush = remember {
         Brush.linearGradient(listOf(GalaxyAiCyan, GalaxyAiBlue, GalaxyAiViolet))
     }
     val aiFillBrush = remember(c.isDark) {
         if (c.isDark) {
-            Brush.linearGradient(listOf(PasteGlowDarkStart, PasteGlowDarkEnd))
+            Brush.horizontalGradient(listOf(PasteGlowDarkStart, PasteGlowDarkEnd))
         } else {
-            Brush.linearGradient(listOf(PasteGlowLightStart, PasteGlowLightEnd))
+            Brush.horizontalGradient(listOf(PasteGlowLightStart, PasteGlowLightEnd))
         }
     }
+    val pasteRimBrush = remember(c.isDark) {
+        if (c.isDark) {
+            Brush.verticalGradient(listOf(PasteBorderDarkTop, PasteBorderDarkBottom))
+        } else {
+            Brush.verticalGradient(listOf(PasteBorderLightTop, PasteBorderLightBottom))
+        }
+    }
+    val pasteAuraColor = if (c.isDark) PasteAuraDark else PasteAuraLight
     val aiDrawerBgBrush = remember(c.isDark) {
         if (c.isDark) {
             Brush.verticalGradient(listOf(GalaxyAiBgDarkTop, GalaxyAiBgDarkMid, SamsungTrayDark))
@@ -182,7 +201,13 @@ fun NudgeStripOverlay(
             .fillMaxWidth()
             .background(toolbarBg),
     ) {
-        // 1. Single 48dp Samsung Keyboard Toolbar
+        // 1. Exact 44dp Samsung Keyboard One UI 9 Toolbar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(toolbarHairline),
+        )
         val showPasteCentered = !forceIconToolbar && activeDrawer == ActiveDrawer.NONE &&
             nudges.isEmpty() && clipSuggestion != null
         val showCuesRow = !forceIconToolbar && activeDrawer == ActiveDrawer.NONE && nudges.isNotEmpty()
@@ -190,18 +215,18 @@ fun NudgeStripOverlay(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(44.dp)
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             when {
                 showPasteCentered -> {
-                    // Exact Samsung Keyboard layout: [<] left, centered soft-glow Paste pill, AI sparkle right
+                    // Exact Samsung Keyboard Paste bar: [<] left, centered soft-glow Paste pill, clean right edge
                     ToolbarIconButton(
                         // ONEUI-FALLBACK: keyboard_arrow_left
                         iconRes = R.drawable.nudge_ic_toolbar_toggle,
                         contentDescription = "Toolbar",
-                        tint = c.onSurface,
+                        tint = iconTint,
                         selected = false,
                         modifier = Modifier.align(Alignment.CenterStart),
                         onClick = { forceIconToolbar = true },
@@ -210,17 +235,11 @@ fun NudgeStripOverlay(
                     SamsungCenteredPastePill(
                         entry = sug,
                         fillBrush = aiFillBrush,
+                        rimBrush = pasteRimBrush,
+                        auraColor = pasteAuraColor,
+                        textColor = iconTint,
                         modifier = Modifier.align(Alignment.Center),
                         onClick = { onPasteClipboard(sug) },
-                    )
-                    ToolbarIconButton(
-                        // ONEUI-FALLBACK: auto_awesome
-                        iconRes = R.drawable.nudge_ic_sparkle,
-                        contentDescription = "Writing Assist",
-                        tint = GalaxyAiBlue,
-                        selected = false,
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                        onClick = { activeDrawer = ActiveDrawer.WRITING_ASSIST },
                     )
                 }
 
@@ -772,51 +791,65 @@ private fun ToolbarIconButton(
 private fun SamsungCenteredPastePill(
     entry: ClipboardEntry,
     fillBrush: Brush,
+    rimBrush: Brush,
+    auraColor: Color,
+    textColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val c = OneUi.colors
     val thumb = remember(entry.id) { SharedClipboardManager.thumbnailFor(entry.id) }
     val label = when {
         entry.imageUri != null -> "Paste"
-        entry.sensitive -> "Paste · ••••••"
-        else -> entry.text.replace('\n', ' ').take(22)
+        entry.sensitive -> "Paste"
+        else -> {
+            val clean = entry.text.replace('\n', ' ').trim()
+            if (clean.length <= 18 && clean.isNotEmpty()) clean else "Paste"
+        }
     }
 
-    Row(
+    // Soft Samsung One UI 9 luminous bluish outer aura (no gray drop shadow)
+    Box(
         modifier = modifier
-            .height(36.dp)
-            .shadow(elevation = if (c.isDark) 0.dp else 4.dp, shape = CircleShape, clip = false)
             .clip(CircleShape)
-            .background(fillBrush)
-            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(auraColor)
+            .padding(2.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb.asImageBitmap(),
-                contentDescription = "Copied image",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(22.dp).clip(OneUiShapes.Thumb),
-            )
-        } else {
-            Icon(
-                // ONEUI-FALLBACK: content_paste
-                painter = painterResource(R.drawable.nudge_ic_clipboard),
-                contentDescription = null,
-                tint = c.onSurface,
-                modifier = Modifier.size(16.dp),
+        Row(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(CircleShape)
+                .background(fillBrush)
+                .border(1.dp, rimBrush, CircleShape)
+                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = "Copied image",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(20.dp).clip(OneUiShapes.Thumb),
+                )
+            } else {
+                Icon(
+                    // ONEUI-FALLBACK: content_paste
+                    painter = painterResource(R.drawable.nudge_ic_clipboard),
+                    contentDescription = null,
+                    tint = textColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = label,
+                style = OneUi.type.chip.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Normal),
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = label,
-            style = OneUi.type.chip.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-            color = c.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

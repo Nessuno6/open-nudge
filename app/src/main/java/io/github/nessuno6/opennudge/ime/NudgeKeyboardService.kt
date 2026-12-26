@@ -83,17 +83,30 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun onCreateInputView(): View {
+        val heliboardInputView = super.onCreateInputView()
+        attachNudgeHeader(heliboardInputView)
+        return heliboardInputView
+    }
+
+    override fun setInputView(view: View) {
+        attachNudgeHeader(view)
+        super.setInputView(view)
+    }
+
+    private fun attachNudgeHeader(inputView: View) {
         window?.window?.decorView?.let { decor ->
             decor.setViewTreeLifecycleOwner(this)
             decor.setViewTreeSavedStateRegistryOwner(this)
         }
-
-        val heliboardInputView = super.onCreateInputView()
-        val mainFrame = heliboardInputView.findViewById<LinearLayout>(
+        val mainFrame = inputView.findViewById<LinearLayout>(
             helium314.keyboard.latin.R.id.main_keyboard_frame,
-        )
+        ) ?: return
 
-        val header = ComposeView(this).apply {
+        val existing = nudgeHeaderView
+        if (existing != null && existing.parent === mainFrame) return
+        (existing?.parent as? ViewGroup)?.removeView(existing)
+
+        val header = existing ?: ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@NudgeKeyboardService)
             setViewTreeSavedStateRegistryOwner(this@NudgeKeyboardService)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -125,19 +138,14 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
             }
         }
         nudgeHeaderView = header
-
-        if (mainFrame != null) {
-            mainFrame.addView(
-                header,
-                0,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-        }
-
-        return heliboardInputView
+        mainFrame.addView(
+            header,
+            0,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
