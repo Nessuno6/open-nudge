@@ -81,10 +81,18 @@ data class NudgeSettings(
         val DEFAULT_ALLOWLIST = setOf(
             "io.github.nessuno6.opennudge",
             "com.whatsapp",
+            "com.whatsapp.w4b",
             "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram",
             "org.thoughtcrime.securesms",
             "com.google.android.apps.messaging",
             "com.samsung.android.messaging",
+            "com.instagram.android",
+            "com.facebook.orca",
+            "com.discord",
+            "com.Slack",
+            "com.microsoft.teams",
             "com.google.android.gm",
             "com.android.shell",
         )

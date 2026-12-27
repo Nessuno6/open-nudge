@@ -4,6 +4,7 @@ import android.app.Notification
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.nessuno6.opennudge.core.ChatTurn
 import io.github.nessuno6.opennudge.core.NudgeRepository
@@ -11,7 +12,7 @@ import io.github.nessuno6.opennudge.core.NudgeSettings
 import io.github.nessuno6.opennudge.core.NudgeSource
 
 /**
- * Reads incoming `MessagingStyle` chat notifications:
+ * Reads incoming chat notifications (`MessagingStyle` primary + `CATEGORY_MESSAGE` / reply-action fallback):
  * - Captures the last 5–7 conversation turns with explicit sender vs. self (`isSelf`) roles.
  * - Feeds `NudgeRepository.ingestConversationTurns()` so Suggested Replies ONLY trigger when
  *   the latest message is incoming (and clear immediately if the user replied).
@@ -34,43 +35,49 @@ class NudgeNotificationListener : NotificationListenerService() {
         if (sbn.isOngoing) return
 
         val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         val extras: Bundle = notification.extras ?: return
 
         val title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: ""
 
-        // Only ingest real MessagingStyle chat threads (never generic system/promo banners)
+        // 1. Primary: MessagingStyle multi-turn chat thread (WhatsApp, Google/Samsung Messages, Signal, etc.)
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
-            ?: return
-        val rawMessages = messagingStyle.messages
-        if (rawMessages.isEmpty()) return
+        val turns: List<ChatTurn> = if (messagingStyle != null && messagingStyle.messages.isNotEmpty()) {
+            val selfUser = messagingStyle.user
+            val selfKey = selfUser.key?.takeIf { it.isNotBlank() }
+            val selfName = selfUser.name?.toString()?.trim()?.takeIf { it.isNotBlank() }
 
-        val selfUser = messagingStyle.user
-        val selfKey = selfUser.key?.takeIf { it.isNotBlank() }
-        val selfName = selfUser.name?.toString()?.trim()?.takeIf { it.isNotBlank() }
-
-        val turns = rawMessages.takeLast(MAX_CONVERSATION_TURNS).mapNotNull { msg ->
-            val text = msg.text?.toString()?.trim().orEmpty()
-            if (text.isEmpty()) return@mapNotNull null
-            val person = msg.person
-            val senderKey = person?.key?.takeIf { it.isNotBlank() }
-            val senderName = person?.name?.toString()?.trim().orEmpty()
-            val isSelf = isSelfSender(
-                hasPerson = person != null,
-                senderKey = senderKey,
-                senderName = senderName,
-                selfKey = selfKey,
-                selfName = selfName,
-            )
-            ChatTurn(
-                sender = if (isSelf) "Me" else senderName.ifBlank { title.ifBlank { "Other" } },
-                text = text,
-                isSelf = isSelf,
-                timestampMs = msg.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            )
+            messagingStyle.messages.takeLast(MAX_CONVERSATION_TURNS).mapNotNull { msg ->
+                val text = msg.text?.toString()?.trim().orEmpty()
+                if (text.isEmpty()) return@mapNotNull null
+                val person = msg.person
+                val senderKey = person?.key?.takeIf { it.isNotBlank() }
+                val senderName = person?.name?.toString()?.trim().orEmpty()
+                val isSelf = isSelfSender(
+                    hasPerson = person != null,
+                    senderKey = senderKey,
+                    senderName = senderName,
+                    selfKey = selfKey,
+                    selfName = selfName,
+                )
+                ChatTurn(
+                    sender = if (isSelf) "Me" else senderName.ifBlank { title.ifBlank { "Other" } },
+                    text = text,
+                    isSelf = isSelf,
+                    timestampMs = msg.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                )
+            }
+        } else if (isReplyableMessageNotification(notification)) {
+            // 2. Fallback for chat apps using InboxStyle / BigTextStyle (Telegram, Instagram, Messenger, Discord)
+            extractFallbackTurns(extras, title)
+        } else {
+            return
         }
+
         if (turns.isEmpty()) return
+        Log.d(TAG, "Captured ${turns.size} turn(s) from $pkg (latest isSelf=${turns.last().isSelf})")
 
         NudgeRepository.ingestConversationTurns(
             sourcePackage = pkg,
@@ -96,7 +103,40 @@ class NudgeNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun isReplyableMessageNotification(notification: Notification): Boolean {
+        if (notification.category == Notification.CATEGORY_MESSAGE) return true
+        val actions = notification.actions ?: return false
+        return actions.any { action -> !action.remoteInputs.isNullOrEmpty() }
+    }
+
+    private fun extractFallbackTurns(extras: Bundle, title: String): List<ChatTurn> {
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .orEmpty()
+        if (lines.isNotEmpty()) {
+            return lines.takeLast(MAX_CONVERSATION_TURNS).map { line ->
+                val colonIdx = line.indexOf(':')
+                if (colonIdx in 1..24) {
+                    val sender = line.substring(0, colonIdx).trim()
+                    val body = line.substring(colonIdx + 1).trim()
+                    val isSelf = sender.equals("You", ignoreCase = true) ||
+                        sender.equals("Me", ignoreCase = true) ||
+                        sender.equals("Tu", ignoreCase = true)
+                    ChatTurn(sender = if (isSelf) "Me" else sender, text = body.ifEmpty { line }, isSelf = isSelf)
+                } else {
+                    ChatTurn(sender = title.ifBlank { "Other" }, text = line, isSelf = false)
+                }
+            }
+        }
+        val body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        if (body.isEmpty()) return emptyList()
+        return listOf(ChatTurn(sender = title.ifBlank { "Other" }, text = body, isSelf = false))
+    }
+
     companion object {
+        private const val TAG = "OpenNudgeReplies"
         private const val MAX_CONVERSATION_TURNS = 7
 
         /**

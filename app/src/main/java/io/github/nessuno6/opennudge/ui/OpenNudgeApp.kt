@@ -2220,6 +2220,26 @@ private fun MenuDetailPane(
                         }
                     }
 
+                    item(key = "playground-replies-status") {
+                        val replyStatus by NudgeRepository.lastReplyStatus.collectAsState()
+                        val activeReplies by NudgeRepository.suggestedReplies.collectAsState()
+                        OneUiSectionLabel("Suggested Replies (AICore)")
+                        OneUiCardGroup {
+                            OneUiListRow(
+                                title = replyStatus,
+                                summary = activeReplies?.let { st ->
+                                    "${st.engine} · ${st.replies.joinToString(" | ")}"
+                                } ?: "Tap 'Replies (IT)' or 'Replies (EN)' above, then tap the text box with OpenNudge Keyboard.",
+                                showDivider = false,
+                                trailing = if (activeReplies != null) {
+                                    { OneUiTextButton("Clear") { NudgeRepository.dismissSuggestedReplies() } }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    }
+
                     item(key = "playground-queue") {
                         OneUiSectionLabel("Active cues (${nudges.size})")
                         OneUiCardGroup {

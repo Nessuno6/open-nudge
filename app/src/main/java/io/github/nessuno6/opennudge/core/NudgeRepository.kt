@@ -27,6 +27,9 @@ object NudgeRepository {
     private val _suggestedReplies = MutableStateFlow<SuggestedRepliesState?>(null)
     val suggestedReplies: StateFlow<SuggestedRepliesState?> = _suggestedReplies.asStateFlow()
 
+    private val _lastReplyStatus = MutableStateFlow("Idle · waiting for incoming chat")
+    val lastReplyStatus: StateFlow<String> = _lastReplyStatus.asStateFlow()
+
     private val _settings = MutableStateFlow(NudgeSettings())
     val settings: StateFlow<NudgeSettings> = _settings.asStateFlow()
 
@@ -59,8 +62,10 @@ object NudgeRepository {
             geminiDailyLimit = p.getInt("gemini_daily_limit", 15),
             screenContextEnabled = p.getBoolean("screen_enabled", true),
             notificationContextEnabled = p.getBoolean("notif_enabled", true),
-            allowlistedPackages = p.getStringSet("allowlist", NudgeSettings.DEFAULT_ALLOWLIST)
-                ?.toSet() ?: NudgeSettings.DEFAULT_ALLOWLIST,
+            allowlistedPackages = (
+                p.getStringSet("allowlist", NudgeSettings.DEFAULT_ALLOWLIST)?.toSet()
+                    ?: NudgeSettings.DEFAULT_ALLOWLIST
+                ) + NudgeSettings.DEFAULT_ALLOWLIST,
             snippetEmail = p.getString("snippet_email", "") ?: "",
             snippetPhone = p.getString("snippet_phone", "") ?: "",
             snippetAddress = p.getString("snippet_address", "") ?: "",
@@ -116,6 +121,12 @@ object NudgeRepository {
     @Volatile
     private var replyJob: Job? = null
 
+    @Volatile
+    private var inFlightReplyPkg: String? = null
+
+    @Volatile
+    private var inFlightReplyHash: Int = 0
+
     fun clearScreenContextIfDifferentPackage(pkg: String) {
         if (activePackage != pkg) {
             activePackage = pkg
@@ -160,14 +171,20 @@ object NudgeRepository {
         val lastTurn = turns.lastOrNull()
         if (lastTurn == null || lastTurn.isSelf) {
             // User already replied -> clear Suggested Replies immediately
-            if (_suggestedReplies.value?.sourcePackage == sourcePackage) {
+            if (_suggestedReplies.value?.sourcePackage == sourcePackage || inFlightReplyPkg == sourcePackage) {
                 replyJob?.cancel()
+                inFlightReplyPkg = null
+                inFlightReplyHash = 0
                 _suggestedReplies.value = null
+                _lastReplyStatus.value = "Cleared (latest turn is outgoing)"
             }
             return
         }
 
-        if (!SuggestedRepliesEngine.shouldGenerateReplies(turns)) return
+        if (!SuggestedRepliesEngine.shouldGenerateReplies(turns)) {
+            _lastReplyStatus.value = "Skipped (sensitive/noise)"
+            return
+        }
 
         val incomingHash = SuggestedRepliesEngine.computeLastIncomingHash(turns)
         val existing = _suggestedReplies.value
@@ -178,21 +195,37 @@ object NudgeRepository {
         ) {
             return
         }
+        // Do NOT cancel an identical in-flight generation (e.g. NotificationListener + AccessibilityService overlap)
+        if (replyJob?.isActive == true &&
+            inFlightReplyPkg == sourcePackage &&
+            inFlightReplyHash == incomingHash
+        ) {
+            return
+        }
 
         replyJob?.cancel()
+        inFlightReplyPkg = sourcePackage
+        inFlightReplyHash = incomingHash
+        _lastReplyStatus.value = "Generating via AICore..."
         replyJob = scope.launch {
-            val generated = SuggestedRepliesEngine.generate(
+            val outcome = SuggestedRepliesEngine.generateDetailed(
                 context = appContext,
                 packageName = sourcePackage,
                 conversationTitle = conversationTitle,
                 turns = turns,
                 settings = cfg,
             )
+            _lastReplyStatus.value = outcome.status
+            val generated = outcome.state
             if (generated != null && generated.replies.isNotEmpty()) {
                 val activePkg = activePackage
                 if (activePkg == null || activePkg == sourcePackage || source == NudgeSource.NOTIFICATION || source == NudgeSource.PLAYGROUND) {
                     _suggestedReplies.value = generated
                 }
+            }
+            if (inFlightReplyPkg == sourcePackage && inFlightReplyHash == incomingHash) {
+                inFlightReplyPkg = null
+                inFlightReplyHash = 0
             }
         }
     }
@@ -214,6 +247,8 @@ object NudgeRepository {
 
     fun dismissSuggestedReplies() {
         replyJob?.cancel()
+        inFlightReplyPkg = null
+        inFlightReplyHash = 0
         _suggestedReplies.value = null
     }
 

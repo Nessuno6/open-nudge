@@ -622,8 +622,10 @@ fun NudgeStripOverlay(
                 } else {
                     emptyList()
                 }
+                val showSuggestedRepliesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
+                    visibleSuggestedReplies.isNotEmpty()
                 val showPredictions = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    suggestedWords.isNotEmpty()
+                    !showSuggestedRepliesRow && suggestedWords.isNotEmpty()
                 // Exact Samsung Honeyboard SmartCandidate visibility check:
                 // - Field must be empty (cursor at 0, nothing after cursor) and allowed (not password / disableSmartCandidate)
                 // - Image clip ONLY shown when active EditorInfo's contentMimeTypes accepts image/* or a compatible subtype
@@ -636,9 +638,7 @@ fun NudgeStripOverlay(
                     )
                 }
                 val showPasteCentered = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    !showPredictions && visibleNudges.isEmpty() && visibleSuggestedReplies.isEmpty() && eligibleClip != null
-                val showSuggestedRepliesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    !showPredictions && visibleSuggestedReplies.isNotEmpty()
+                    !showPredictions && !showSuggestedRepliesRow && visibleNudges.isEmpty() && eligibleClip != null
                 val showCuesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
                     !showPredictions && !showSuggestedRepliesRow && visibleNudges.isNotEmpty()
 

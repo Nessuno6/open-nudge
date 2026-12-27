@@ -80,6 +80,20 @@ class SuggestedRepliesTest {
         assertEquals(BubbleRole.CENTER_IGNORE, NudgeAccessibilityService.classifyBubbleAlignment(430, 650, screenW))
         // Full-width encryption banner (x: 30..1050)
         assertEquals(BubbleRole.CENTER_IGNORE, NudgeAccessibilityService.classifyBubbleAlignment(30, 1050, screenW))
+
+        // 2-pane Galaxy Tab right-hand chat pane (container: x = 1000..2960)
+        assertEquals(
+            BubbleRole.INCOMING,
+            NudgeAccessibilityService.classifyBubbleAlignmentInContainer(1048, 1780, 1000, 2960),
+        )
+        assertEquals(
+            BubbleRole.OUTGOING,
+            NudgeAccessibilityService.classifyBubbleAlignmentInContainer(2200, 2912, 1000, 2960),
+        )
+        assertEquals(
+            BubbleRole.CENTER_IGNORE,
+            NudgeAccessibilityService.classifyBubbleAlignmentInContainer(1860, 2100, 1000, 2960),
+        )
     }
 
     @Test
@@ -117,8 +131,12 @@ class SuggestedRepliesTest {
         assertEquals(3, first!!.replies.size)
         assertEquals(1, calls)
 
-        // Same package & same incoming message -> cache hit (0 extra inference calls)
-        val second = SuggestedRepliesEngine.generateWithProvider("com.whatsapp", "Sara", turns, nowMs = 20_000L) {
+        // Same package & same incoming message -> cache hit (0 extra inference calls), even with different sender label ("Other")
+        val a11yTurns = listOf(
+            ChatTurn("Me", "Ciao!", isSelf = true),
+            ChatTurn("Other", "Ci vediamo alle 20?", isSelf = false),
+        )
+        val second = SuggestedRepliesEngine.generateWithProvider("com.whatsapp", null, a11yTurns, nowMs = 20_000L) {
             calls += 1
             """["Should not run"]""" to "Gemini Nano (AICore)"
         }
@@ -148,6 +166,13 @@ class SuggestedRepliesTest {
         assertEquals(
             listOf("Volentieri!", "A che ora?", "Magari domani"),
             SuggestedRepliesEngine.parseReplies("1. Volentieri!\n2. A che ora?\n3. Magari domani\n4. Extra fourth"),
+        )
+        // Strips Qwen <think>...</think> blocks containing brackets before extracting replies
+        assertEquals(
+            listOf("Sì perfetto!", "A che ora?", "Non riesco stasera"),
+            SuggestedRepliesEngine.parseReplies(
+                "<think>User got an [Italian] invite. Let's pick 3 short replies.</think>\n• Sì perfetto!\n• A che ora?\n• Non riesco stasera",
+            ),
         )
     }
 }

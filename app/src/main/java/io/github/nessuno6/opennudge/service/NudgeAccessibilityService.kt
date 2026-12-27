@@ -2,6 +2,9 @@ package io.github.nessuno6.opennudge.service
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.nessuno6.opennudge.core.ChatTurn
@@ -13,9 +16,10 @@ import io.github.nessuno6.opennudge.core.NudgeSource
  * Allowlisted screen-context reader for Now Nudge & Samsung-style Suggested Replies.
  * - Strictly ignores all packages outside the user's allowlist (and ignores OpenNudge itself).
  * - Hard-blocks banking/password managers and skips password & editable input fields.
- * - Inspects `getBoundsInScreen()` horizontal alignment to distinguish left-aligned incoming
- *   bubbles from right-aligned outgoing bubbles so Suggested Replies clear immediately once the
- *   user sends a message.
+ * - Uses trailing debounce (280 ms) so opening a chat always scans the final settled message frame.
+ * - Measures each bubble's `getBoundsInScreen()` relative to its enclosing scrollable chat container
+ *   (RecyclerView / ListView), accurately distinguishing left-aligned incoming vs. right-aligned
+ *   outgoing bubbles on phones, foldables, split-screen, AND 2-pane tablet layouts.
  */
 class NudgeAccessibilityService : AccessibilityService() {
 
@@ -27,7 +31,9 @@ class NudgeAccessibilityService : AccessibilityService() {
         val topPx: Int,
     )
 
-    private var lastScanMs = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingScanRunnable: Runnable? = null
+    private var pendingPackage: String? = null
     private var lastHash = 0
 
     override fun onServiceConnected() {
@@ -44,19 +50,41 @@ class NudgeAccessibilityService : AccessibilityService() {
         if (!settings.showNudgeStrip || !settings.screenContextEnabled) return
         if (pkg !in settings.allowlistedPackages) return
 
-        val now = System.currentTimeMillis()
-        if (now - lastScanMs < 450L) return
-        lastScanMs = now
+        // Trailing debounce: coalesce rapid layout bursts and always scan the final settled frame
+        pendingPackage = pkg
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable { scanActiveWindow(pkg) }
+        pendingScanRunnable = runnable
+        mainHandler.postDelayed(runnable, DEBOUNCE_MS)
+    }
 
+    private fun scanActiveWindow(expectedPkg: String) {
+        if (pendingPackage != expectedPkg) return
         val root = rootInActiveWindow ?: return
+        val rootPkg = root.packageName?.toString() ?: expectedPkg
+        if (rootPkg != expectedPkg) return
+
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
         val dm = resources.displayMetrics
-        val screenWidth = dm.widthPixels.coerceAtLeast(1)
-        val screenHeight = dm.heightPixels.coerceAtLeast(1)
-        val bubbles = ArrayList<MeasuredBubble>(20)
-        collectMeasuredBubbles(root, bubbles, screenWidth, screenHeight, depth = 0)
+        val windowLeft = if (rootBounds.width() > 0) rootBounds.left else 0
+        val windowRight = if (rootBounds.width() > 0) rootBounds.right else dm.widthPixels.coerceAtLeast(1)
+        val windowTop = if (rootBounds.height() > 0) rootBounds.top else 0
+        val windowBottom = if (rootBounds.height() > 0) rootBounds.bottom else dm.heightPixels.coerceAtLeast(1)
+
+        val bubbles = ArrayList<MeasuredBubble>(24)
+        collectMeasuredBubbles(
+            node = root,
+            out = bubbles,
+            containerLeft = windowLeft,
+            containerRight = windowRight,
+            viewportTop = windowTop + ((windowBottom - windowTop) * 0.08f).toInt(),
+            viewportBottom = windowBottom - ((windowBottom - windowTop) * 0.06f).toInt(),
+            depth = 0,
+        )
 
         if (bubbles.isEmpty()) {
-            NudgeRepository.clearScreenContextIfDifferentPackage(pkg)
+            NudgeRepository.clearScreenContextIfDifferentPackage(expectedPkg)
             return
         }
 
@@ -71,7 +99,7 @@ class NudgeAccessibilityService : AccessibilityService() {
                 acc
             }
         val recent = ordered.takeLast(MAX_CONVERSATION_TURNS)
-        val signature = "$pkg|" + recent.joinToString("|") { "${it.role.ordinal}:${it.text}" }
+        val signature = "$expectedPkg|" + recent.joinToString("|") { "${it.role.ordinal}:${it.text}" }
         val h = signature.hashCode()
         if (h == lastHash) return
         lastHash = h
@@ -83,9 +111,10 @@ class NudgeAccessibilityService : AccessibilityService() {
                 isSelf = b.role == BubbleRole.OUTGOING,
             )
         }
+        Log.d(TAG, "A11y scanned ${turns.size} bubble(s) in $expectedPkg (latest isSelf=${turns.last().isSelf})")
 
         NudgeRepository.ingestConversationTurns(
-            sourcePackage = pkg,
+            sourcePackage = expectedPkg,
             conversationTitle = null,
             turns = turns,
             source = NudgeSource.SCREEN_CONTEXT,
@@ -101,26 +130,47 @@ class NudgeAccessibilityService : AccessibilityService() {
                 NudgeRepository.ingestContext(
                     text = snippet,
                     source = NudgeSource.SCREEN_CONTEXT,
-                    sourcePackage = pkg,
+                    sourcePackage = expectedPkg,
                 )
             }
         }
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    override fun onDestroy() {
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        super.onDestroy()
+    }
 
     private fun collectMeasuredBubbles(
         node: AccessibilityNodeInfo?,
         out: MutableList<MeasuredBubble>,
-        screenWidth: Int,
-        screenHeight: Int,
+        containerLeft: Int,
+        containerRight: Int,
+        viewportTop: Int,
+        viewportBottom: Int,
         depth: Int,
     ) {
-        if (node == null || depth > 14 || out.size >= 24) return
+        if (node == null || depth > 16 || out.size >= 28) return
         if (node.isPassword) return
         if (!node.isVisibleToUser) return
         // Never read the user's own compose EditText as a chat bubble
         if (node.isEditable) return
+
+        var nextLeft = containerLeft
+        var nextRight = containerRight
+        val cls = node.className?.toString().orEmpty()
+        if (node.isScrollable || cls.contains("RecyclerView") || cls.contains("ListView")) {
+            val listRect = Rect()
+            node.getBoundsInScreen(listRect)
+            if (listRect.width() >= 240 && listRect.height() >= 200) {
+                nextLeft = listRect.left
+                nextRight = listRect.right
+            }
+        }
 
         val t = node.text?.toString()?.trim()
         if (!t.isNullOrBlank() && t.length in 2..260 && !isUiChromeOrTimestamp(t)) {
@@ -128,10 +178,10 @@ class NudgeAccessibilityService : AccessibilityService() {
             node.getBoundsInScreen(rect)
             val inChatViewport = rect.width() > 0 &&
                 rect.height() > 0 &&
-                rect.top >= (screenHeight * 0.11f).toInt() &&
-                rect.bottom <= (screenHeight * 0.90f).toInt()
+                rect.top >= viewportTop &&
+                rect.bottom <= viewportBottom
             if (inChatViewport) {
-                val role = classifyBubbleAlignment(rect.left, rect.right, screenWidth)
+                val role = classifyBubbleAlignmentInContainer(rect.left, rect.right, nextLeft, nextRight)
                 if (role != BubbleRole.CENTER_IGNORE) {
                     out += MeasuredBubble(text = t, role = role, topPx = rect.top)
                 }
@@ -140,7 +190,7 @@ class NudgeAccessibilityService : AccessibilityService() {
         val count = node.childCount
         for (i in 0 until count) {
             val child = node.getChild(i)
-            collectMeasuredBubbles(child, out, screenWidth, screenHeight, depth + 1)
+            collectMeasuredBubbles(child, out, nextLeft, nextRight, viewportTop, viewportBottom, depth + 1)
         }
     }
 
@@ -151,6 +201,8 @@ class NudgeAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val TAG = "OpenNudgeReplies"
+        private const val DEBOUNCE_MS = 280L
         private const val MAX_CONVERSATION_TURNS = 7
         private val TIMESTAMP_ONLY = Regex("""^\d{1,2}:\d{2}(\s?[ap]m)?$""", RegexOption.IGNORE_CASE)
         private val UI_CHROME_STRINGS = setOf(
@@ -159,34 +211,48 @@ class NudgeAccessibilityService : AccessibilityService() {
             "online", "typing...", "sta scrivendo...", "search", "cerca",
         )
 
+        /** Convenience wrapper for full-width single-pane phone layouts. */
+        internal fun classifyBubbleAlignment(left: Int, right: Int, screenWidth: Int): BubbleRole =
+            classifyBubbleAlignmentInContainer(left, right, 0, screenWidth)
+
         /**
-         * Classifies a chat bubble's horizontal bounds relative to [screenWidth]:
+         * Classifies a chat bubble's horizontal bounds relative to its enclosing chat list container
+         * `[containerLeft, containerRight]` (supports phones, split-screen, and 2-pane tablets):
          * - Left-aligned bubble -> [BubbleRole.INCOMING]
          * - Right-aligned bubble -> [BubbleRole.OUTGOING]
          * - Centered / full-width banner (date dividers, encryption notices) -> [BubbleRole.CENTER_IGNORE]
          */
-        internal fun classifyBubbleAlignment(left: Int, right: Int, screenWidth: Int): BubbleRole {
-            if (screenWidth <= 0 || right <= left) return BubbleRole.CENTER_IGNORE
-            val width = right - left
-            // Full-width banners / system notices span >88% of the screen width
-            if (width > screenWidth * 0.88f) return BubbleRole.CENTER_IGNORE
+        internal fun classifyBubbleAlignmentInContainer(
+            left: Int,
+            right: Int,
+            containerLeft: Int,
+            containerRight: Int,
+        ): BubbleRole {
+            val containerWidth = containerRight - containerLeft
+            if (containerWidth <= 0 || right <= left) return BubbleRole.CENTER_IGNORE
+            val relLeft = (left - containerLeft).coerceAtLeast(0)
+            val relRight = (right - containerLeft).coerceAtMost(containerWidth)
+            val width = relRight - relLeft
+            if (width <= 0) return BubbleRole.CENTER_IGNORE
+            // Full-width banners / system notices span >88% of the container width
+            if (width > containerWidth * 0.88f) return BubbleRole.CENTER_IGNORE
 
-            val leftMargin = left.coerceAtLeast(0).toFloat()
-            val rightMargin = (screenWidth - right).coerceAtLeast(0).toFloat()
-            val centerX = (left + right) / 2f
+            val leftMargin = relLeft.toFloat()
+            val rightMargin = (containerWidth - relRight).toFloat()
+            val centerX = (relLeft + relRight) / 2f
 
             // Clear asymmetry check first (handles long incoming/outgoing bubbles reliably)
-            if (rightMargin > leftMargin * 1.45f && leftMargin < screenWidth * 0.25f) {
+            if (rightMargin > leftMargin * 1.45f && leftMargin < containerWidth * 0.25f) {
                 return BubbleRole.INCOMING
             }
-            if (leftMargin > rightMargin * 1.45f && rightMargin < screenWidth * 0.25f) {
+            if (leftMargin > rightMargin * 1.45f && rightMargin < containerWidth * 0.25f) {
                 return BubbleRole.OUTGOING
             }
 
             // Fallback on center position for compact bubbles
             return when {
-                centerX < screenWidth * 0.44f -> BubbleRole.INCOMING
-                centerX > screenWidth * 0.56f -> BubbleRole.OUTGOING
+                centerX < containerWidth * 0.44f -> BubbleRole.INCOMING
+                centerX > containerWidth * 0.56f -> BubbleRole.OUTGOING
                 else -> BubbleRole.CENTER_IGNORE
             }
         }
