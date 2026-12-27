@@ -449,7 +449,8 @@ fun NudgeStripOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 SamsungCircleToolbarButton(
-                                    iconRes = R.drawable.oui_ic_foldable_emoji,
+                                    // ONEUI-FALLBACK: sentiment_satisfied
+                                    iconRes = R.drawable.nudge_ic_emoji_outlined,
                                     contentDescription = "Emoji",
                                     circleBg = toolbarCircleBg,
                                     tint = iconTint,
@@ -459,16 +460,18 @@ fun NudgeStripOverlay(
                                     },
                                 )
                                 SamsungCircleToolbarButton(
-                                    iconRes = R.drawable.oui_tw_ic_ai_assistant,
+                                    // ONEUI-FALLBACK: auto_awesome
+                                    iconRes = R.drawable.nudge_ic_sparkle,
                                     contentDescription = "Writing assist",
                                     circleBg = toolbarCircleBg,
-                                    tint = GalaxyAiBlue,
+                                    tint = iconTint,
                                     onClick = {
                                         activeDrawer = ActiveDrawer.WRITING_ASSIST
                                     },
                                 )
                                 SamsungCircleToolbarButton(
-                                    iconRes = if (hasJarvisInstalled) R.drawable.oui_ic_foldable_send else R.drawable.oui_ic_summarize_notification,
+                                    // ONEUI-FALLBACK: translate
+                                    iconRes = R.drawable.nudge_ic_translate_outlined,
                                     contentDescription = "Jarvis",
                                     circleBg = toolbarCircleBg,
                                     tint = iconTint,
@@ -496,7 +499,8 @@ fun NudgeStripOverlay(
                                     },
                                 )
                                 SamsungCircleToolbarButton(
-                                    iconRes = R.drawable.oui_tw_ic_ab_setting_mtrl,
+                                    // ONEUI-FALLBACK: settings
+                                    iconRes = R.drawable.nudge_ic_setting_outlined,
                                     contentDescription = "Settings",
                                     circleBg = toolbarCircleBg,
                                     tint = iconTint,
@@ -547,7 +551,8 @@ fun NudgeStripOverlay(
                 ) {
                     AssistGridItem(
                         label = "Spelling and\ngrammar",
-                        iconRes = R.drawable.oui_ms_check_circle,
+                        // ONEUI-FALLBACK: spellcheck
+                        iconRes = R.drawable.nudge_ic_spell,
                         selected = activeMode == WritingAssistClient.Mode.SPELLING_GRAMMAR,
                         modifier = Modifier.weight(1f),
                         onClick = { triggerAssist(WritingAssistClient.Mode.SPELLING_GRAMMAR) },
@@ -555,7 +560,8 @@ fun NudgeStripOverlay(
                     VerticalHairline()
                     AssistGridItem(
                         label = "Writing style",
-                        iconRes = R.drawable.oui_tw_ic_ai_assistant,
+                        // ONEUI-FALLBACK: auto_fix_high
+                        iconRes = R.drawable.nudge_ic_style,
                         selected = activeMode == WritingAssistClient.Mode.WRITING_STYLE,
                         modifier = Modifier.weight(1f),
                         onClick = { triggerAssist(WritingAssistClient.Mode.WRITING_STYLE) },
@@ -563,7 +569,8 @@ fun NudgeStripOverlay(
                     VerticalHairline()
                     AssistGridItem(
                         label = "Summarise",
-                        iconRes = R.drawable.oui_ic_summarize_notification,
+                        // ONEUI-FALLBACK: notes
+                        iconRes = R.drawable.nudge_ic_summarise,
                         selected = activeMode == WritingAssistClient.Mode.SUMMARISE,
                         modifier = Modifier.weight(1f),
                         onClick = { triggerAssist(WritingAssistClient.Mode.SUMMARISE) },
@@ -581,7 +588,8 @@ fun NudgeStripOverlay(
                 ) {
                     AssistInlineItem(
                         label = "Bullet point",
-                        iconRes = R.drawable.oui_ms_description,
+                        // ONEUI-FALLBACK: format_list_bulleted
+                        iconRes = R.drawable.nudge_ic_bullets,
                         selected = activeMode == WritingAssistClient.Mode.BULLET_POINT,
                         modifier = Modifier.weight(1f),
                         onClick = { triggerAssist(WritingAssistClient.Mode.BULLET_POINT) },
@@ -610,7 +618,8 @@ fun NudgeStripOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.oui_tw_ic_ab_edit_mtrl),
+                        // ONEUI-FALLBACK: edit_square
+                        painter = painterResource(R.drawable.nudge_ic_composer),
                         contentDescription = null,
                         tint = iconTint,
                         modifier = Modifier.size(18.dp),
@@ -849,7 +858,8 @@ fun NudgeStripOverlay(
                 ) {
                     SamsungMoreTile(
                         label = "Settings",
-                        iconRes = R.drawable.oui_tw_ic_ab_setting_mtrl,
+                        // ONEUI-FALLBACK: settings
+                        iconRes = R.drawable.nudge_ic_setting_outlined,
                         circleBg = toolbarCircleBg,
                         tint = iconTint,
                         modifier = Modifier.weight(1f),
@@ -860,9 +870,10 @@ fun NudgeStripOverlay(
                     )
                     SamsungMoreTile(
                         label = "Writing\nassist",
-                        iconRes = R.drawable.oui_tw_ic_ai_assistant,
+                        // ONEUI-FALLBACK: auto_awesome
+                        iconRes = R.drawable.nudge_ic_sparkle,
                         circleBg = toolbarCircleBg,
-                        tint = GalaxyAiBlue,
+                        tint = iconTint,
                         modifier = Modifier.weight(1f),
                         onClick = { activeDrawer = ActiveDrawer.WRITING_ASSIST },
                     )
