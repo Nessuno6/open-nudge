@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
@@ -16,6 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -137,6 +141,72 @@ object SharedClipboardManager {
 
     fun thumbnailFor(entryId: String): Bitmap? = synchronized(thumbnails) { thumbnails[entryId] }
 
+    fun isFromRemoteDevice(entry: ClipboardEntry): Boolean {
+        if (entry.syncedFromPeer) return true
+        val src = entry.sourceDevice.trim()
+        return src.isNotEmpty() && src != "This device" && src != Build.MODEL
+    }
+
+    suspend fun loadThumbnail(context: Context, entry: ClipboardEntry): Bitmap? {
+        synchronized(thumbnails) { thumbnails[entry.id] }?.let { return it }
+        val uriStr = entry.imageUri ?: return null
+        return withContext(Dispatchers.IO) {
+            val cacheFile = File(File(context.cacheDir, "clip_thumbs"), "${entry.id}.jpg")
+            if (cacheFile.exists()) {
+                runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()?.let { bmp ->
+                    cacheThumbInMemory(entry.id, bmp)
+                    return@withContext bmp
+                }
+            }
+            val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return@withContext null
+            val bmp = decodeThumbnailFromUri(context, uri) ?: return@withContext null
+            cacheThumbInMemory(entry.id, bmp)
+            persistThumbToDisk(context, entry.id, bmp)
+            bmp
+        }
+    }
+
+    private fun decodeThumbnailFromUri(context: Context, uri: Uri): Bitmap? {
+        runCatching {
+            context.contentResolver.loadThumbnail(uri, Size(256, 256), null)
+        }.getOrNull()?.let { return it }
+
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxDim > 320) {
+                while (maxDim / (sample * 2) >= 256) sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        }.getOrNull()
+    }
+
+    private fun cacheThumbInMemory(entryId: String, bmp: Bitmap) {
+        synchronized(thumbnails) {
+            thumbnails[entryId] = bmp
+            if (thumbnails.size > 24) {
+                val oldest = thumbnails.keys.firstOrNull()
+                if (oldest != null) thumbnails.remove(oldest)
+            }
+        }
+    }
+
+    private fun persistThumbToDisk(context: Context, entryId: String, bmp: Bitmap) {
+        runCatching {
+            val dir = File(context.cacheDir, "clip_thumbs").apply { mkdirs() }
+            FileOutputStream(File(dir, "$entryId.jpg")).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            }
+        }
+    }
+
     fun setSyncEnabled(context: Context, enabled: Boolean) {
         _syncEnabled.value = enabled
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -227,17 +297,10 @@ object SharedClipboardManager {
                 sourceDevice = Build.MODEL,
             )
             scope.launch {
-                val bmp = runCatching {
-                    context.contentResolver.loadThumbnail(uri, Size(128, 128), null)
-                }.getOrNull()
+                val bmp = decodeThumbnailFromUri(context, uri)
                 if (bmp != null) {
-                    synchronized(thumbnails) {
-                        thumbnails[entry.id] = bmp
-                        if (thumbnails.size > 16) {
-                            val oldest = thumbnails.keys.firstOrNull()
-                            if (oldest != null) thumbnails.remove(oldest)
-                        }
-                    }
+                    cacheThumbInMemory(entry.id, bmp)
+                    persistThumbToDisk(context, entry.id, bmp)
                 }
             }
             insertEntry(entry, showSuggestion = true)

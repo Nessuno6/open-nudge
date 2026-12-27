@@ -1199,6 +1199,10 @@ public class LatinIME extends InputMethodService implements
         return 0;
     }
 
+    protected int getFallbackKeyboardHeight() {
+        return 0;
+    }
+
     @Override
     public void onComputeInsets(final InputMethodService.Insets outInsets) {
         super.onComputeInsets(outInsets);
@@ -1219,8 +1223,16 @@ public class LatinIME extends InputMethodService implements
             mInsetsUpdater.setInsets(outInsets);
             return;
         }
-        final int stripHeight = (mKeyboardSwitcher.isShowingStripContainer() ? mKeyboardSwitcher.getStripContainer().getHeight() : 0) + getNudgeHeaderHeight();
-        int visibleTopY = inputHeight - visibleKeyboardView.getHeight() - stripHeight;
+        final int kbHeight;
+        if (visibleKeyboardView.getVisibility() == View.VISIBLE) {
+            final int measured = visibleKeyboardView.getHeight();
+            kbHeight = measured > 0 ? measured : getFallbackKeyboardHeight();
+        } else {
+            kbHeight = 0;
+        }
+        final int nudgeHeaderHeight = getNudgeHeaderHeight();
+        final int stripHeight = (mKeyboardSwitcher.isShowingStripContainer() ? mKeyboardSwitcher.getStripContainer().getHeight() : 0) + nudgeHeaderHeight;
+        int visibleTopY = Math.max(0, inputHeight - kbHeight - stripHeight);
         if (Settings.getValues().mIsFloatingKeyboard)
             visibleTopY = getResources().getDisplayMetrics().heightPixels;
 
@@ -1228,11 +1240,12 @@ public class LatinIME extends InputMethodService implements
             mSuggestionStripView.setMoreSuggestionsHeight(visibleTopY);
         }
 
-        // Need to set expanded touchable region only if a keyboard view is being shown.
-        if (visibleKeyboardView.isShown()) {
+        // Need to set expanded touchable region if either the keyboard view or an expanded Nudge drawer is shown.
+        if (visibleKeyboardView.isShown() || nudgeHeaderHeight > 0) {
             int touchLeft = 0;
             int touchTop = mKeyboardSwitcher.isShowingPopupKeysPanel() ? 0 : visibleTopY;
-            int touchRight = visibleKeyboardView.getWidth();
+            final int measuredWidth = visibleKeyboardView.getWidth();
+            int touchRight = measuredWidth > 0 ? measuredWidth : mInputView.getWidth();
             int touchBottom = inputHeight + EXTENDED_TOUCHABLE_REGION_HEIGHT; // Extend touchable region below the keyboard.
             if (mSettings.getCurrent().mIsFloatingKeyboard) {
                 var xy = FloatingKeyboardUtils.readPosition(this, Integer.MAX_VALUE, Integer.MAX_VALUE);

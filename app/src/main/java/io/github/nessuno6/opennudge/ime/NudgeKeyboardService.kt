@@ -12,8 +12,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
@@ -67,6 +69,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private var nudgeHeaderView: ComposeView? = null
     private var keyboardWrapperView: View? = null
     private var isDrawerExpanded: Boolean = false
+    private var cachedKeyboardHeightPx: Int = 0
+    private var cachedCollapsedHeaderPx: Int = 0
+    private val drawerBodyHeightDp = mutableStateOf(262.dp)
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -82,12 +87,31 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun getNudgeHeaderHeight(): Int {
-        // When a full-height drawer (Clipboard / Writing Assist / More) replaces the keyboard
-        // wrapper, mainFrame height already equals the drawer height; returning 0 avoids
-        // double-counting the height in LatinIME.onComputeInsets().
-        if (keyboardWrapperView?.visibility == View.GONE) return 0
         val header = nudgeHeaderView ?: return 0
-        return if (header.visibility == View.VISIBLE) header.height else 0
+        if (header.visibility != View.VISIBLE) return 0
+        val measured = header.height
+        return if (isDrawerExpanded) {
+            val expectedTotal = cachedCollapsedHeaderPx + cachedKeyboardHeightPx
+            if (expectedTotal > 0) maxOf(measured, expectedTotal) else measured
+        } else {
+            if (cachedCollapsedHeaderPx > 0 && measured > cachedCollapsedHeaderPx * 2) {
+                cachedCollapsedHeaderPx
+            } else {
+                measured
+            }
+        }
+    }
+
+    override fun getFallbackKeyboardHeight(): Int = cachedKeyboardHeightPx
+
+    private fun updateCachedKeyboardHeight(heightPx: Int) {
+        if (heightPx <= 0) return
+        cachedKeyboardHeightPx = heightPx
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val measuredDp = (heightPx / density).dp.coerceIn(220.dp, 380.dp)
+        if (drawerBodyHeightDp.value != measuredDp) {
+            drawerBodyHeightDp.value = measuredDp
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -109,15 +133,30 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         val mainFrame = inputView.findViewById<LinearLayout>(
             helium314.keyboard.latin.R.id.main_keyboard_frame,
         ) ?: return
-        keyboardWrapperView = inputView.findViewById(
+        keyboardWrapperView = inputView.findViewById<View>(
             helium314.keyboard.latin.R.id.keyboard_view_wrapper,
-        )
+        )?.also { wrapper ->
+            wrapper.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
+                if (v.visibility == View.VISIBLE && !isDrawerExpanded) {
+                    updateCachedKeyboardHeight(bottom - top)
+                }
+            }
+            if (wrapper.height > 0 && !isDrawerExpanded) {
+                updateCachedKeyboardHeight(wrapper.height)
+            }
+        }
 
         val existing = nudgeHeaderView
         if (existing != null && existing.parent === mainFrame) return
         (existing?.parent as? ViewGroup)?.removeView(existing)
 
         val header = existing ?: ComposeView(this).apply {
+            addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+                val h = bottom - top
+                if (!isDrawerExpanded && h > 0) {
+                    cachedCollapsedHeaderPx = h
+                }
+            }
             setViewTreeLifecycleOwner(this@NudgeKeyboardService)
             setViewTreeSavedStateRegistryOwner(this@NudgeKeyboardService)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -125,11 +164,13 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                 OneUiTheme {
                     NudgeStripOverlay(
                         hasJarvisInstalled = isPackageInstalled(JARVIS_PACKAGE),
+                        drawerBodyHeight = drawerBodyHeightDp.value,
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
                         onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
                         onReadActiveText = { readActiveInputText() },
                         onBackspace = { currentInputConnection?.deleteSurroundingText(1, 0) },
                         onOpenEmoji = {
+                            isDrawerExpanded = false
                             keyboardWrapperView?.visibility = View.VISIBLE
                             onCodeInput(
                                 KeyCode.EMOJI,
@@ -139,6 +180,14 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                             )
                         },
                         onDrawerExpandedChange = { expanded ->
+                            if (expanded) {
+                                keyboardWrapperView?.height?.takeIf { it > 0 }?.let {
+                                    updateCachedKeyboardHeight(it)
+                                }
+                                nudgeHeaderView?.height?.takeIf { !isDrawerExpanded && it > 0 }?.let {
+                                    cachedCollapsedHeaderPx = it
+                                }
+                            }
                             isDrawerExpanded = expanded
                             keyboardWrapperView?.visibility = if (expanded) View.GONE else View.VISIBLE
                             nudgeHeaderView?.requestLayout()
