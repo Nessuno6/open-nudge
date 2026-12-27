@@ -1,7 +1,8 @@
 ﻿// One UI 9 design tokens + theme for Jetpack Compose.
-// Copy into your app (rename the package). Values: see references/02, 03, 04 and assets/tokens/oneui9.tokens.json.
+// Values decoded from Samsung Galaxy S25 Ultra One UI 9 resources (basic_token_*).
 package io.github.nessuno6.opennudge.ui.oneui
 
+import android.graphics.Typeface
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,11 +15,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 
 /** Samsung gray scale [DECODED basic_token_gray_*]. */
 object OneUiGray {
@@ -48,7 +53,8 @@ data class OneUiColors(
     val searchPill: Color,
     val toast: Color,
     val onToast: Color,
-    val accent: Color,
+    val accent: Color,         // [DECODED basic_token_primary_50 #387AFF / #528BFF] controls & switches
+    val accentText: Color,     // [DECODED basic_token_primary_60 #2E65D4 / primary_40 #598FFF] settings summary & links
     val positive: Color,
     val negative: Color,
     val warning: Color,
@@ -58,20 +64,22 @@ val OneUiLightColors = OneUiColors(
     isDark = false,
     background = OneUiGray.G05, surface = OneUiGray.G01, surfaceContainer = OneUiGray.G15, surfaceContainerHigh = OneUiGray.G20,
     onSurface = OneUiGray.G100, onSurfaceVariant = OneUiGray.G60, onSurfaceTertiary = OneUiGray.G50,
-    divider = Color(0x14000000), glass = Color(0xCCFCFCFF), glassTint = Color.Transparent, glassRim = Color(0x0D000000),
+    divider = OneUiGray.G15, glass = Color(0xCCFCFCFF), glassTint = Color.Transparent, glassRim = Color(0x0D000000),
     pressed = Color(0x1A000000), selectedCapsule = Color(0x21000000), scrim = Color(0x0D000000), searchPill = OneUiGray.G01,
     toast = Color(0xF23A3A3D), onToast = OneUiGray.G01,
-    accent = Color(0xFF3E91FF), positive = Color(0xFF25B871), negative = Color(0xFFE8453C), warning = Color(0xFFF59E1B),
+    accent = Color(0xFF387AFF), accentText = Color(0xFF2E65D4), // ONEUI-OK: DECODED basic_token_primary_50 / primary_60
+    positive = Color(0xFF25B871), negative = Color(0xFFE8453C), warning = Color(0xFFF59E1B),
 )
 
 val OneUiDarkColors = OneUiColors(
     isDark = true,
     background = OneUiGray.G100, surface = OneUiGray.G95, surfaceContainer = OneUiGray.G90, surfaceContainerHigh = OneUiGray.G80,
     onSurface = OneUiGray.G01, onSurfaceVariant = OneUiGray.G40, onSurfaceTertiary = OneUiGray.G50,
-    divider = Color(0x1AFFFFFF), glass = Color(0xCC3A3A3D), glassTint = Color(0x1AFFFFFF), glassRim = Color(0x1FFFFFFF),
+    divider = OneUiGray.G80, glass = Color(0xCC3A3A3D), glassTint = Color(0x1AFFFFFF), glassRim = Color(0x1FFFFFFF),
     pressed = Color(0x33FFFFFF), selectedCapsule = Color(0x3DFFFFFF), scrim = Color(0x0D000000), searchPill = Color(0xFF313131),
     toast = Color(0xF24D4D52), onToast = OneUiGray.G01,
-    accent = Color(0xFF5FA4FF), positive = Color(0xFF197E70), negative = Color(0xFFFF6B61), warning = Color(0xFFFFB547),
+    accent = Color(0xFF528BFF), accentText = Color(0xFF598FFF), // ONEUI-OK: DECODED basic_token_primary_40
+    positive = Color(0xFF197E70), negative = Color(0xFFFF6B61), warning = Color(0xFFFFB547),
 )
 
 /** Radii [DECODED]: capsule = CircleShape (999dp), card 26, panel 28. */
@@ -88,18 +96,18 @@ object OneUiShapes {
 object OneUiDimens {
     val PageMargin = 10.dp
     val ToolbarHeight = 64.dp
-    const val HeroFraction = 0.348f            // expanded header = 34.8% of window height (289dp on 832dp)
+    const val HeroFraction = 0.348f
     val BottomNavHeight = 56.dp
-    val BottomNavOffset = 8.dp                 // above the navigation-bar inset
+    val BottomNavOffset = 8.dp
     val BottomNavPadding = 4.dp
     val BottomNavItemMin = 56.dp
     val BottomNavItemMax = 96.dp
-    val BottomNavItemTypical = 75.dp           // MEASURED icon+label item
-    val BottomNavItemIconOnly = 58.dp          // MEASURED (Clock)
+    val BottomNavItemTypical = 75.dp
+    val BottomNavItemIconOnly = 58.dp
     val BottomNavMaxWidth = 430.dp
     val SelectedInset = 4.dp
     val TopPillHeight = 48.dp
-    val TopPillTopOffset = 10.dp               // below the status bar
+    val TopPillTopOffset = 10.dp
     val TopPillEndMargin = 12.dp
     val ActionSlot = 40.dp
     val InputPillHeight = 46.dp
@@ -111,8 +119,8 @@ object OneUiDimens {
     val EdgeVeilTopExtra = 35.dp
     val ElevationSm = 2.dp; val ElevationMd = 4.dp; val ElevationLg = 8.dp; val ElevationXl = 16.dp
     val IconSize = 24.dp
-    val ListRowSingle = 56.dp
-    val ListRowDouble = 68.dp
+    val ListRowSingle = 52.dp
+    val ListRowDouble = 65.dp
 }
 
 @Immutable
@@ -123,13 +131,33 @@ data class OneUiType(
     val displayLight: TextStyle, val displayBold: TextStyle,
 )
 
+@OptIn(ExperimentalTextApi::class)
+private val SamsungOneUiSansFontFamily: FontFamily by lazy {
+    val vfFile = File("/system/fonts/OneUISans-VF.ttf")
+    if (vfFile.exists() && vfFile.canRead()) {
+        runCatching {
+            FontFamily(
+                Font(vfFile, FontWeight.Light, variationSettings = FontVariation.Settings(FontVariation.weight(300))),
+                Font(vfFile, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+                Font(vfFile, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+                Font(vfFile, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+                Font(vfFile, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))),
+            )
+        }.getOrElse {
+            runCatching { FontFamily(Typeface.create("sec", Typeface.NORMAL)) }.getOrDefault(FontFamily.Default)
+        }
+    } else {
+        runCatching { FontFamily(Typeface.create("sec", Typeface.NORMAL)) }.getOrDefault(FontFamily.Default)
+    }
+}
+
 private fun ts(size: Int, weight: FontWeight, line: Int) =
-    TextStyle(fontFamily = FontFamily.Default, fontSize = size.sp, fontWeight = weight, lineHeight = line.sp)
+    TextStyle(fontFamily = SamsungOneUiSansFontFamily, fontSize = size.sp, fontWeight = weight, lineHeight = line.sp)
 
 val OneUiTypography = OneUiType(
     hero = ts(32, FontWeight.Bold, 38), heroSubtitle = ts(14, FontWeight.Normal, 20),
     toolbarTitle = ts(20, FontWeight.Bold, 26), subpageTitle = ts(19, FontWeight.SemiBold, 24),
-    sectionHeader = ts(18, FontWeight.Bold, 24), sectionLabel = ts(13, FontWeight.Medium, 18),
+    sectionHeader = ts(18, FontWeight.Bold, 24), sectionLabel = ts(13, FontWeight.SemiBold, 18),
     listPrimary = ts(17, FontWeight.Normal, 22), listSecondary = ts(13, FontWeight.Normal, 18),
     body = ts(15, FontWeight.Normal, 22), button = ts(15, FontWeight.SemiBold, 20), chip = ts(14, FontWeight.Medium, 18),
     navLabel = ts(10, FontWeight.Normal, 13), caption = ts(12, FontWeight.Normal, 16),
@@ -139,16 +167,12 @@ val OneUiTypography = OneUiType(
 val LocalOneUiColors = staticCompositionLocalOf { OneUiLightColors }
 val LocalOneUiType = staticCompositionLocalOf { OneUiTypography }
 
-/** Access tokens anywhere: OneUi.colors.background, OneUi.type.hero â€¦ */
+/** Access tokens anywhere: OneUi.colors.background, OneUi.type.hero ... */
 object OneUi {
     val colors: OneUiColors @Composable @ReadOnlyComposable get() = LocalOneUiColors.current
     val type: OneUiType @Composable @ReadOnlyComposable get() = LocalOneUiType.current
 }
 
-/**
- * Wrap your app with OneUiTheme. Material components inside get One UI colours too,
- * but every visual default you use must still be restyled (references/00 rule 4).
- */
 @Composable
 fun OneUiTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val c = if (darkTheme) OneUiDarkColors else OneUiLightColors
@@ -163,4 +187,3 @@ fun OneUiTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable 
         MaterialTheme(colorScheme = m3, content = content)
     }
 }
-
