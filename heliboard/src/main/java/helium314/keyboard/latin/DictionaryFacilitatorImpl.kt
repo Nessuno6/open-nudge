@@ -438,21 +438,55 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
 
         // if suggestion was auto-capitalized, check against both the suggestion and the de-capitalized suggestion
         val decapitalizedSuggestion = if (wasAutoCapitalized) word.decapitalize(currentLocale) else word
-        val validWord = dictionaryGroups.map { isValidWord(word, DictionaryFacilitator.ALL_DICTIONARY_TYPES, it) }
-        dictionaryGroups.forEach {
-            if (isValidWord(word, DictionaryFacilitator.ALL_DICTIONARY_TYPES, it)) {
-                it.increaseConfidence()
-                return@forEach
+        val matches = dictionaryGroups.map { group ->
+            isValidWord(word, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group) ||
+                (wasAutoCapitalized && isValidWord(decapitalizedSuggestion, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group))
+        }
+        val matchCount = matches.count { it }
+        if (matchCount == 1) {
+            // Unambiguous single-language word (e.g. "ciao" -> IT, "hello" -> EN): immediately lock
+            // running confidence so subsequent next-word predictions stay in the active sentence language.
+            dictionaryGroups.forEachIndexed { idx, group ->
+                if (matches[idx]) {
+                    group.confidence = maxOf(group.confidence + 1, DictionaryGroup.MAX_CONFIDENCE + 1)
+                } else {
+                    group.confidence = 0
+                }
             }
-            // also increase confidence if suggestion was auto-capitalized and the lowercase variant it valid
-            if (wasAutoCapitalized && isValidWord(decapitalizedSuggestion, DictionaryFacilitator.ALL_DICTIONARY_TYPES, it)) {
-                it.increaseConfidence()
+            return
+        }
+        dictionaryGroups.forEachIndexed { idx, group ->
+            if (matches[idx]) {
+                group.increaseConfidence()
             } else {
-                it.decreaseConfidence()
-                if (validWord.any { it })
-                    it.decreaseConfidence() // if the word is valid in another language decrease confidence even more
+                group.decreaseConfidence()
+                if (matchCount > 0) group.decreaseConfidence()
             }
         }
+    }
+
+    /**
+     * Resolves the single active sentence language for next-word prediction (when typedWord is empty),
+     * ensuring writing in Italian NEVER predicts English next words (and vice versa), while mid-word
+     * typing continues to query both dictionaries simultaneously without manual language switching.
+     */
+    private fun resolveActiveLanguageGroupForNextWord(ngramContext: NgramContext): DictionaryGroup {
+        if (dictionaryGroups.size == 1) return dictionaryGroups.first()
+
+        for (n in 1..3) {
+            if (ngramContext.isNthPrevWordBeginningOfSentence(n)) break
+            val raw = ngramContext.getNthPrevWord(n)?.toString()?.trim().orEmpty()
+            if (raw.isEmpty()) continue
+            val lower = raw.lowercase(Locale.ROOT)
+            val matching = dictionaryGroups.filter { group ->
+                isValidWord(raw, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group) ||
+                    (lower != raw && isValidWord(lower, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group))
+            }
+            if (matching.size == 1) {
+                return matching.first()
+            }
+        }
+        return currentlyPreferredDictionaryGroup
     }
 
     /** the dictionaryGroup with most confidence, first group when tied  */
@@ -488,6 +522,23 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     ): SuggestionResults {
         val proximityInfoHandle = keyboard.proximityInfo.nativeProximityInfo
         val weightOfLangModelVsSpatialModel = floatArrayOf(Dictionary.NOT_A_WEIGHT_OF_LANG_MODEL_VS_SPATIAL_MODEL)
+
+        // For next-word prediction (empty typed word after Space), strictly lock to the active sentence language
+        // so Italian sentences ONLY predict Italian next words and English sentences ONLY predict English next words.
+        val isNextWordPrediction = composedData.mTypedWord.isEmpty() && !composedData.mIsBatchMode
+        if (isNextWordPrediction && dictionaryGroups.size > 1) {
+            val activeGroup = resolveActiveLanguageGroupForNextWord(ngramContext)
+            val activeSuggestions = getSuggestions(
+                composedData, ngramContext, settingsValuesForSuggestion, sessionId,
+                proximityInfoHandle, weightOfLangModelVsSpatialModel, activeGroup
+            )
+            val suggestionResults = SuggestionResults(
+                SuggestedWords.MAX_SUGGESTIONS, ngramContext.isBeginningOfSentenceContext, false
+            )
+            suggestionResults.addAll(activeSuggestions)
+            suggestionResults.mRawSuggestions?.addAll(activeSuggestions)
+            return suggestionResults
+        }
 
         val waitForOtherDicts = if (dictionaryGroups.size == 1) null else CountDownLatch(dictionaryGroups.size - 1)
         val suggestionsArray = Array<List<SuggestedWordInfo>?>(dictionaryGroups.size) { null }

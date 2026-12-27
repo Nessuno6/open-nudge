@@ -121,6 +121,9 @@ import kotlinx.coroutines.launch
 private enum class MenuSection(val title: String) {
     LANGUAGES("Languages and types"),
     MODEL("Writing assist"),
+    PREDICTIVE_TEXT("Predictive text"),
+    AUTO_REPLACE("Auto replace"),
+    AUTO_SPELL_CHECK("Auto spell check"),
     MORE_TYPING("More typing options"),
     STYLE_LAYOUT("Style and layout"),
     SWIPE_FEEDBACK("Swipe, touch, and feedback"),
@@ -492,24 +495,24 @@ private fun MenuCategoryList(
                     )
                     SamsungSettingsRow(
                         title = "Predictive text",
-                        blueSummary = "English, Italiano",
-                        selected = false,
+                        blueSummary = "Italiano, English (UK)",
+                        selected = selected == MenuSection.PREDICTIVE_TEXT,
                         showDivider = true,
-                        onClick = { onSelect(MenuSection.MORE_TYPING) },
+                        onClick = { onSelect(MenuSection.PREDICTIVE_TEXT) },
                     )
                     SamsungSettingsRow(
                         title = "Auto replace",
-                        blueSummary = "English, Italiano",
-                        selected = false,
+                        blueSummary = "Italiano, English (UK)",
+                        selected = selected == MenuSection.AUTO_REPLACE,
                         showDivider = true,
-                        onClick = { onSelect(MenuSection.MORE_TYPING) },
+                        onClick = { onSelect(MenuSection.AUTO_REPLACE) },
                     )
                     SamsungSettingsRow(
                         title = "Auto spell check",
-                        blueSummary = "English, Italiano",
-                        selected = false,
+                        blueSummary = "Italiano, English (UK)",
+                        selected = selected == MenuSection.AUTO_SPELL_CHECK,
                         showDivider = true,
-                        onClick = { onSelect(MenuSection.MORE_TYPING) },
+                        onClick = { onSelect(MenuSection.AUTO_SPELL_CHECK) },
                     )
                     SamsungSettingsSwitchRow(
                         title = "Clipboard sync",
@@ -1028,13 +1031,269 @@ private fun MenuDetailPane(
                     }
                 }
 
+                MenuSection.PREDICTIVE_TEXT -> {
+                    item(key = "pred-master") {
+                        var showSugg by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, Defaults.PREF_SHOW_SUGGESTIONS)) }
+                        val masterPillBg = if (c.isDark) Color(0xFF232327) else Color(0xFFE7E7EB) // ONEUI-OK: Samsung master switch pill surface
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(58.dp)
+                                .clip(CircleShape)
+                                .background(masterPillBg)
+                                .recoilClickable(RecoilKind.Card, CircleShape) {
+                                    showSugg = !showSugg
+                                    prefs.edit().putBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, showSugg).apply()
+                                }
+                                .padding(horizontal = 22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (showSugg) "On" else "Off",
+                                style = OneUi.type.listPrimary.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium),
+                                color = if (showSugg) c.accentText else c.onSurface,
+                            )
+                            OneUiSwitch(
+                                checked = showSugg,
+                                onCheckedChange = {
+                                    showSugg = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, it).apply()
+                                },
+                            )
+                        }
+                    }
+                    item(key = "pred-desc") {
+                        Text(
+                            text = "See suggested words and next-word predictions as you type. Next-word predictions automatically lock to the language of the sentence you are writing.",
+                            style = OneUi.type.body,
+                            color = c.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                    }
+                    item(key = "pred-options") {
+                        var nextWord by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_BIGRAM_PREDICTIONS, Defaults.PREF_BIGRAM_PREDICTIONS)) }
+                        var alwaysShow by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_ALWAYS_SHOW_SUGGESTIONS, true)) }
+                        var personalized by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS)) }
+                        OneUiCardGroup {
+                            SamsungSettingsSwitchRow(
+                                title = "Next-word suggestions",
+                                blueSummary = "Locked to active sentence language (IT or EN)",
+                                checked = nextWord,
+                                showSplitDivider = false,
+                                showDivider = true,
+                                onRowClick = {
+                                    nextWord = !nextWord
+                                    prefs.edit().putBoolean(HeliSettings.PREF_BIGRAM_PREDICTIONS, nextWord).apply()
+                                },
+                                onCheckedChange = {
+                                    nextWord = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_BIGRAM_PREDICTIONS, it).apply()
+                                },
+                            )
+                            SamsungSettingsSwitchRow(
+                                title = "Suggest in search and address bars",
+                                blueSummary = "Always stays off in password fields",
+                                checked = alwaysShow,
+                                showSplitDivider = false,
+                                showDivider = true,
+                                onRowClick = {
+                                    alwaysShow = !alwaysShow
+                                    prefs.edit().putBoolean(HeliSettings.PREF_ALWAYS_SHOW_SUGGESTIONS, alwaysShow).apply()
+                                },
+                                onCheckedChange = {
+                                    alwaysShow = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_ALWAYS_SHOW_SUGGESTIONS, it).apply()
+                                },
+                            )
+                            SamsungSettingsSwitchRow(
+                                title = "Personalised learning (on-device)",
+                                blueSummary = "Improves predictions from your typing locally",
+                                checked = personalized,
+                                showSplitDivider = false,
+                                showDivider = false,
+                                onRowClick = {
+                                    personalized = !personalized
+                                    prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_PERSONALIZED_DICTS, personalized).apply()
+                                },
+                                onCheckedChange = {
+                                    personalized = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_PERSONALIZED_DICTS, it).apply()
+                                },
+                            )
+                        }
+                    }
+                    item(key = "pred-langs") {
+                        SamsungSettingsSectionHeader("Languages")
+                        OneUiCardGroup {
+                            SamsungSettingsRow("Italiano", "On-device dictionary active", selected = false, showDivider = true, onClick = onOpenHeliBoardSettings)
+                            SamsungSettingsRow("English (UK)", "On-device dictionary active", selected = false, showDivider = false, onClick = onOpenHeliBoardSettings)
+                        }
+                    }
+                }
+
+                MenuSection.AUTO_REPLACE -> {
+                    item(key = "ar-master") {
+                        var autoCorrect by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTO_CORRECTION, Defaults.PREF_AUTO_CORRECTION)) }
+                        val masterPillBg = if (c.isDark) Color(0xFF232327) else Color(0xFFE7E7EB) // ONEUI-OK: Samsung master switch pill surface
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(58.dp)
+                                .clip(CircleShape)
+                                .background(masterPillBg)
+                                .recoilClickable(RecoilKind.Card, CircleShape) {
+                                    autoCorrect = !autoCorrect
+                                    prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CORRECTION, autoCorrect).apply()
+                                }
+                                .padding(horizontal = 22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (autoCorrect) "On" else "Off",
+                                style = OneUi.type.listPrimary.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium),
+                                color = if (autoCorrect) c.accentText else c.onSurface,
+                            )
+                            OneUiSwitch(
+                                checked = autoCorrect,
+                                onCheckedChange = {
+                                    autoCorrect = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CORRECTION, it).apply()
+                                },
+                            )
+                        }
+                    }
+                    item(key = "ar-desc") {
+                        Text(
+                            text = "Automatically replace misspelled or incomplete words with the highlighted suggestion when you tap the Space bar or punctuation.",
+                            style = OneUi.type.body,
+                            color = c.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                    }
+                    item(key = "ar-intensity") {
+                        var moreAuto by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_MORE_AUTO_CORRECTION, Defaults.PREF_MORE_AUTO_CORRECTION)) }
+                        var confidence by remember { mutableStateOf(prefs.getFloat(HeliSettings.PREF_AUTO_CORRECT_CONFIDENCE, Defaults.PREF_AUTO_CORRECT_CONFIDENCE)) }
+                        OneUiCardGroup {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("Auto-replacement intensity", style = OneUi.type.listPrimary, color = c.onSurface)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        "Weak" to 0.18f,
+                                        "Moderate" to 0.0f,
+                                        "Aggressive" to -0.18f,
+                                    ).forEach { (label, threshold) ->
+                                        OneUiChip(
+                                            text = label,
+                                            selected = kotlin.math.abs(confidence - threshold) < 0.06f,
+                                            onClick = {
+                                                confidence = threshold
+                                                prefs.edit().putFloat(HeliSettings.PREF_AUTO_CORRECT_CONFIDENCE, threshold).apply()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(0.75.dp).background(c.divider))
+                            SamsungSettingsSwitchRow(
+                                title = "Auto-replace in all text fields",
+                                blueSummary = "Also correct typos in single-line inputs",
+                                checked = moreAuto,
+                                showSplitDivider = false,
+                                showDivider = false,
+                                onRowClick = {
+                                    moreAuto = !moreAuto
+                                    prefs.edit().putBoolean(HeliSettings.PREF_MORE_AUTO_CORRECTION, moreAuto).apply()
+                                },
+                                onCheckedChange = {
+                                    moreAuto = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_MORE_AUTO_CORRECTION, it).apply()
+                                },
+                            )
+                        }
+                    }
+                    item(key = "ar-langs") {
+                        SamsungSettingsSectionHeader("Languages")
+                        OneUiCardGroup {
+                            SamsungSettingsRow("Italiano", "Enabled", selected = false, showDivider = true, onClick = onOpenHeliBoardSettings)
+                            SamsungSettingsRow("English (UK)", "Enabled", selected = false, showDivider = false, onClick = onOpenHeliBoardSettings)
+                        }
+                    }
+                }
+
+                MenuSection.AUTO_SPELL_CHECK -> {
+                    item(key = "sc-master") {
+                        var spellEnabled by remember { mutableStateOf(prefs.getBoolean("open_nudge_spell_check", true)) }
+                        val masterPillBg = if (c.isDark) Color(0xFF232327) else Color(0xFFE7E7EB) // ONEUI-OK: Samsung master switch pill surface
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(58.dp)
+                                .clip(CircleShape)
+                                .background(masterPillBg)
+                                .recoilClickable(RecoilKind.Card, CircleShape) {
+                                    spellEnabled = !spellEnabled
+                                    prefs.edit().putBoolean("open_nudge_spell_check", spellEnabled).apply()
+                                }
+                                .padding(horizontal = 22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (spellEnabled) "On" else "Off",
+                                style = OneUi.type.listPrimary.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium),
+                                color = if (spellEnabled) c.accentText else c.onSurface,
+                            )
+                            OneUiSwitch(
+                                checked = spellEnabled,
+                                onCheckedChange = {
+                                    spellEnabled = it
+                                    prefs.edit().putBoolean("open_nudge_spell_check", it).apply()
+                                },
+                            )
+                        }
+                    }
+                    item(key = "sc-desc") {
+                        Text(
+                            text = "Underline misspelled words in red as you type and tap them to see spelling suggestions in your active languages.",
+                            style = OneUi.type.body,
+                            color = c.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                    }
+                    item(key = "sc-langs") {
+                        SamsungSettingsSectionHeader("Languages")
+                        OneUiCardGroup {
+                            SamsungSettingsRow("Italiano", "Spell check active", selected = false, showDivider = true, onClick = onOpenImeSettings)
+                            SamsungSettingsRow("English (UK)", "Spell check active", selected = false, showDivider = true, onClick = onOpenImeSettings)
+                            SamsungSettingsRow(
+                                title = "System spell checker",
+                                blueSummary = "Manage Android default spell checker",
+                                selected = false,
+                                showDivider = false,
+                                onClick = {
+                                    runCatching {
+                                        ctx.startActivity(Intent("android.settings.SPELL_CHECKER_SETTINGS"))
+                                    }.onFailure { onOpenImeSettings() }
+                                },
+                            )
+                        }
+                    }
+                }
+
                 MenuSection.MORE_TYPING -> {
                     // Exact match to Samsung Keyboard "More typing options" (sk_set_03_more_typing.png)
                     item(key = "more-typing-card") {
                         var autoCap by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTO_CAP, Defaults.PREF_AUTO_CAP)) }
-                        var showSugg by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, Defaults.PREF_SHOW_SUGGESTIONS)) }
-                        var autoCorrect by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTO_CORRECTION, Defaults.PREF_AUTO_CORRECTION)) }
-                        var doubleSpacePeriod by remember { mutableStateOf(prefs.getBoolean("double_space_period", true)) }
+                        var autoSpacing by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_PUNCTUATION, Defaults.PREF_AUTOSPACE_AFTER_PUNCTUATION)) }
+                        var doubleSpacePeriod by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, Defaults.PREF_KEY_USE_DOUBLE_SPACE_PERIOD)) }
                         var dualLang by remember { mutableStateOf(OpenNudgeApplication.isDualLanguagePredictionEnabled(ctx)) }
                         OneUiCardGroup {
                             SamsungSettingsSwitchRow(
@@ -1053,33 +1312,24 @@ private fun MenuDetailPane(
                                 },
                             )
                             SamsungSettingsSwitchRow(
-                                title = "Predictive text",
+                                title = "Auto spacing",
                                 blueSummary = "Italiano, English (UK)",
-                                checked = showSugg,
+                                checked = autoSpacing,
                                 showSplitDivider = false,
                                 showDivider = true,
                                 onRowClick = {
-                                    showSugg = !showSugg
-                                    prefs.edit().putBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, showSugg).apply()
+                                    autoSpacing = !autoSpacing
+                                    prefs.edit()
+                                        .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_PUNCTUATION, autoSpacing)
+                                        .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_SUGGESTION, autoSpacing)
+                                        .apply()
                                 },
                                 onCheckedChange = {
-                                    showSugg = it
-                                    prefs.edit().putBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, it).apply()
-                                },
-                            )
-                            SamsungSettingsSwitchRow(
-                                title = "Auto replace",
-                                blueSummary = "Italiano, English (UK)",
-                                checked = autoCorrect,
-                                showSplitDivider = false,
-                                showDivider = true,
-                                onRowClick = {
-                                    autoCorrect = !autoCorrect
-                                    prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CORRECTION, autoCorrect).apply()
-                                },
-                                onCheckedChange = {
-                                    autoCorrect = it
-                                    prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CORRECTION, it).apply()
+                                    autoSpacing = it
+                                    prefs.edit()
+                                        .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_PUNCTUATION, it)
+                                        .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_SUGGESTION, it)
+                                        .apply()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1090,16 +1340,16 @@ private fun MenuDetailPane(
                                 showDivider = true,
                                 onRowClick = {
                                     doubleSpacePeriod = !doubleSpacePeriod
-                                    prefs.edit().putBoolean("double_space_period", doubleSpacePeriod).apply()
+                                    prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, doubleSpacePeriod).apply()
                                 },
                                 onCheckedChange = {
                                     doubleSpacePeriod = it
-                                    prefs.edit().putBoolean("double_space_period", it).apply()
+                                    prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, it).apply()
                                 },
                             )
                             SamsungSettingsSwitchRow(
                                 title = "Multilanguage text prediction",
-                                blueSummary = "Get predicted text in all of your supported input languages (IT + EN simultaneously)",
+                                blueSummary = "Get predicted text in all of your supported input languages.",
                                 checked = dualLang,
                                 showSplitDivider = false,
                                 showDivider = false,
