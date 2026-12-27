@@ -6,10 +6,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +33,7 @@ import helium314.keyboard.event.Event
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.LatinIME
 import helium314.keyboard.latin.common.Constants
+import helium314.keyboard.latin.settings.Settings as HeliSettings
 import io.github.nessuno6.opennudge.MainActivity
 import io.github.nessuno6.opennudge.core.ClipboardEntry
 import io.github.nessuno6.opennudge.core.NudgeActionExecutor
@@ -71,7 +74,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private var isDrawerExpanded: Boolean = false
     private var cachedKeyboardHeightPx: Int = 0
     private var cachedCollapsedHeaderPx: Int = 0
-    private val drawerBodyHeightDp = mutableStateOf(262.dp)
+    private val drawerBodyHeightDp = mutableStateOf(310.dp)
+    private val navBarHeightDp = mutableStateOf(48.dp)
+    private val currentKeyboardMode = mutableStateOf("standard")
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -108,10 +113,54 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         if (heightPx <= 0) return
         cachedKeyboardHeightPx = heightPx
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val measuredDp = (heightPx / density).dp.coerceIn(220.dp, 380.dp)
+        val measuredDp = (heightPx / density).dp.coerceIn(220.dp, 420.dp)
         if (drawerBodyHeightDp.value != measuredDp) {
             drawerBodyHeightDp.value = measuredDp
         }
+        val navPx = if (Build.VERSION.SDK_INT >= 30) {
+            window?.window?.decorView?.rootWindowInsets
+                ?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+        } else {
+            0
+        }
+        val navDp = if (navPx > 0) (navPx / density).dp.coerceIn(32.dp, 64.dp) else 48.dp
+        if (navBarHeightDp.value != navDp) {
+            navBarHeightDp.value = navDp
+        }
+        refreshKeyboardModeState()
+    }
+
+    private fun refreshKeyboardModeState() {
+        val values = runCatching { HeliSettings.getValues() }.getOrNull() ?: return
+        currentKeyboardMode.value = when {
+            values.mIsFloatingKeyboard -> "floating"
+            values.mOneHandedModeEnabled -> "one_handed"
+            else -> "standard"
+        }
+    }
+
+    private fun selectKeyboardMode(mode: String) {
+        val values = runCatching { HeliSettings.getValues() }.getOrNull()
+        val isFloating = values?.mIsFloatingKeyboard == true
+        val isOneHanded = values?.mOneHandedModeEnabled == true
+        isDrawerExpanded = false
+        keyboardWrapperView?.visibility = View.VISIBLE
+        when (mode) {
+            "standard" -> {
+                if (isFloating) onCodeInput(KeyCode.TOGGLE_FLOATING_WINDOW, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+                if (isOneHanded) onCodeInput(KeyCode.TOGGLE_ONE_HANDED_MODE, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+            }
+            "one_handed" -> {
+                if (isFloating) onCodeInput(KeyCode.TOGGLE_FLOATING_WINDOW, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+                if (!isOneHanded) onCodeInput(KeyCode.TOGGLE_ONE_HANDED_MODE, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+            }
+            "floating" -> {
+                if (isOneHanded) onCodeInput(KeyCode.TOGGLE_ONE_HANDED_MODE, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+                if (!isFloating) onCodeInput(KeyCode.TOGGLE_FLOATING_WINDOW, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+            }
+        }
+        currentKeyboardMode.value = mode
+        nudgeHeaderView?.requestLayout()
     }
 
     override fun onCreateInputView(): View {
@@ -165,6 +214,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                     NudgeStripOverlay(
                         hasJarvisInstalled = isPackageInstalled(JARVIS_PACKAGE),
                         drawerBodyHeight = drawerBodyHeightDp.value,
+                        navBarHeight = navBarHeightDp.value,
+                        currentKeyboardMode = currentKeyboardMode.value,
+                        onSelectKeyboardMode = { mode -> selectKeyboardMode(mode) },
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
                         onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
                         onReadActiveText = { readActiveInputText() },

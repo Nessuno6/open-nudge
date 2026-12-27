@@ -4,11 +4,20 @@
     android:height="22dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Samsung Writing Assist Summarise icon: thin-outlined vertical document with 3 inner dots -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M5.5,4C5.914,4 6.25,4.336 6.25,4.75L6.25,7.114C7.264,7.433 8,8.38 8,9.5C8,10.62 7.264,11.567 6.25,11.886L6.25,19.258C6.25,19.672 5.914,20.008 5.5,20.008C5.086,20.008 4.75,19.672 4.75,19.258L4.749,11.885C3.735,11.567 3,10.619 3,9.5C3,8.381 3.735,7.433 4.749,7.115L4.75,4.75C4.75,4.336 5.086,4 5.5,4ZM5.5,8.5C4.948,8.5 4.5,8.948 4.5,9.5C4.5,10.052 4.948,10.5 5.5,10.5C6.052,10.5 6.5,10.052 6.5,9.5C6.5,8.948 6.052,8.5 5.5,8.5Z" />
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.65"
+        android:strokeLineJoin="round"
+        android:pathData="M6.5,3.5L17.5,3.5A2,2 0 0,1 19.5,5.5L19.5,18.5A2,2 0 0,1 17.5,20.5L6.5,20.5A2,2 0 0,1 4.5,18.5L4.5,5.5A2,2 0 0,1 6.5,3.5Z" />
     <path
-        android:fillColor="#00000000"
-        android:fillType="evenOdd"
-        android:pathData="M10.326,6.387L19.326,6.387M10.326,17.587L19.326,17.587M10.326,11.987L15.326,11.987" />
+        android:fillColor="#FF000000"
+        android:pathData="M9.5,8.25m-1.05,0a1.05,1.05 0 1,1 2.1,0a1.05,1.05 0 1,1 -2.1,0" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M9.5,12m-1.05,0a1.05,1.05 0 1,1 2.1,0a1.05,1.05 0 1,1 -2.1,0" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M9.5,15.75m-1.05,0a1.05,1.05 0 1,1 2.1,0a1.05,1.05 0 1,1 -2.1,0" />
 </vector>

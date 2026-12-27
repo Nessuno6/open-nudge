@@ -233,11 +233,32 @@ object SharedClipboardManager {
         persistHistory()
     }
 
-    fun deleteEntry(id: String) {
-        _history.value = _history.value.filterNot { it.id == id }
-        if (_suggestion.value?.id == id) _suggestion.value = null
-        synchronized(thumbnails) { thumbnails.remove(id) }
+    /** Samsung Clipboard Pin-mode batch apply: toggles pin on selected items (if all selected are already pinned, unpins them; otherwise pins all selected). */
+    fun applyPinSelection(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val current = _history.value
+        val allPinned = current.filter { it.id in ids }.all { it.pinned }
+        val targetPinned = !allPinned
+        _history.value = current.map {
+            if (it.id in ids) it.copy(pinned = targetPinned) else it
+        }.sortedWith(compareByDescending<ClipboardEntry> { it.pinned }.thenByDescending { it.timestampMs })
         persistHistory()
+    }
+
+    fun deleteEntries(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        _history.value = _history.value.filterNot { it.id in ids }
+        if (_suggestion.value?.id in ids) _suggestion.value = null
+        synchronized(thumbnails) { ids.forEach { thumbnails.remove(it) } }
+        appContext?.let { ctx ->
+            val dir = File(ctx.cacheDir, "clip_thumbs")
+            ids.forEach { id -> runCatching { File(dir, "$id.jpg").delete() } }
+        }
+        persistHistory()
+    }
+
+    fun deleteEntry(id: String) {
+        deleteEntries(setOf(id))
     }
 
     fun clearUnpinned() {
