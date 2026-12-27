@@ -11,8 +11,8 @@ android {
     applicationId = "io.github.nessuno6.opennudge"
     minSdk = 29
     targetSdk = 37
-    versionCode = 291
-    versionName = "2.9.1"
+    versionCode = 292
+    versionName = "2.9.2"
 
     buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
     buildConfigField("String", "GITHUB_REPO", "\"open-nudge\"")
