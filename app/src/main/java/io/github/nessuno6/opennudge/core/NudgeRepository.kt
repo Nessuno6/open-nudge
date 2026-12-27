@@ -91,15 +91,18 @@ object NudgeRepository {
             .apply()
     }
 
-    private const val NUDGE_TTL_MS = 90_000L
+    private const val NUDGE_TTL_MS = 45_000L
 
     @Volatile
     private var activePackage: String? = null
 
     fun clearScreenContextIfDifferentPackage(pkg: String) {
-        if (activePackage != null && activePackage != pkg) {
+        if (activePackage != pkg) {
             activePackage = pkg
-            _nudges.value = _nudges.value.filter { it.source == NudgeSource.NOTIFICATION && !isExpired(it) }
+            // Keep ONLY fresh cues belonging to this exact package (never leak across apps)
+            _nudges.value = _nudges.value.filter { it.sourcePackage == pkg && !isExpired(it) }
+        } else {
+            _nudges.value = _nudges.value.filterNot { isExpired(it) }
         }
     }
 

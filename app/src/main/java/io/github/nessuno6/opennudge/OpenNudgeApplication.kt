@@ -3,22 +3,32 @@ package io.github.nessuno6.opennudge
 import android.content.Context
 import helium314.keyboard.keyboard.KeyboardTheme
 import helium314.keyboard.latin.App
+import helium314.keyboard.latin.RichInputMethodManager
+import helium314.keyboard.latin.common.Constants.Separators
+import helium314.keyboard.latin.common.Constants.Subtype.ExtraValue
 import helium314.keyboard.latin.settings.Settings
+import helium314.keyboard.latin.settings.SettingsSubtype.Companion.toSettingsSubtype
 import helium314.keyboard.latin.settings.createPrefKeyForBooleanSettings
+import helium314.keyboard.latin.utils.SubtypeSettings
+import helium314.keyboard.latin.utils.SubtypeUtilsAdditional
+import helium314.keyboard.latin.utils.getSecondaryLocales
+import helium314.keyboard.latin.utils.locale
 import helium314.keyboard.latin.utils.prefs
 import io.github.nessuno6.opennudge.core.NudgeRepository
 import io.github.nessuno6.opennudge.core.SharedClipboardManager
 import io.github.nessuno6.opennudge.updater.GitHubUpdater
+import java.util.Locale
 
 /**
  * Application entry point initializing HeliBoard's LatinIME engine (with Samsung One UI 9
- * keyboard theme defaults), OpenNudge's System Intelligence bridge, Shared Clipboard sync,
- * and GitHub Releases auto-updater.
+ * keyboard theme defaults + simultaneous dual-language IT/EN text prediction),
+ * OpenNudge's System Intelligence bridge, Shared Clipboard sync, and GitHub Releases auto-updater.
  */
 class OpenNudgeApplication : App() {
     override fun onCreate() {
         super.onCreate()
         applySamsungKeyboardDefaultsOnce()
+        applyDualLanguagePredictionDefaultsOnce()
         NudgeRepository.init(this)
         SharedClipboardManager.init(this)
         GitHubUpdater.ensureNotificationChannel(this)
@@ -28,7 +38,7 @@ class OpenNudgeApplication : App() {
     /**
      * One-time upgrade so existing installs automatically get the Samsung Keyboard One UI 9
      * visual style (rounded bordered keycaps, number row, Samsung light/dark colors)
-     * while still letting the user customize anything later in HeliBoard Settings.
+     * while still letting the user customize anything later in Settings.
      */
     private fun applySamsungKeyboardDefaultsOnce() {
         val marker = getSharedPreferences("open_nudge_migrations", Context.MODE_PRIVATE)
@@ -55,6 +65,90 @@ class OpenNudgeApplication : App() {
             }
             ed.apply()
             marker.edit().putBoolean("samsung_oneui9_theme_v3", true).apply()
+        }
+    }
+
+    /**
+     * Enables live dual-language (Italiano + English simultaneously) predictive text out of the box,
+     * matching Samsung Keyboard's "Multilanguage text prediction" so typing either Italian or English
+     * predicts both languages in real time without manually switching languages.
+     */
+    private fun applyDualLanguagePredictionDefaultsOnce() {
+        val marker = getSharedPreferences("open_nudge_migrations", Context.MODE_PRIVATE)
+        if (marker.getBoolean("samsung_dual_lang_pred_v1", false)) return
+        runCatching {
+            prefs().edit()
+                .putBoolean(Settings.PREF_SHOW_SUGGESTIONS, true)
+                .putBoolean(Settings.PREF_ALWAYS_SHOW_SUGGESTIONS, true)
+                .putBoolean(Settings.PREF_ALWAYS_SHOW_SUGGESTIONS_EXCEPT_WEB_TEXT, false)
+                .putBoolean(Settings.PREF_AUTO_CORRECTION, true)
+                .apply()
+            setDualLanguagePredictionEnabled(this, true)
+            marker.edit().putBoolean("samsung_dual_lang_pred_v1", true).apply()
+        }
+    }
+
+    companion object {
+        fun isDualLanguagePredictionEnabled(context: Context): Boolean {
+            return runCatching {
+                val enabled = SubtypeSettings.getEnabledSubtypes(fallback = true)
+                enabled.any { getSecondaryLocales(it.extraValue).isNotEmpty() }
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Ensures all enabled subtypes cross-link each other via `ExtraValue.SECONDARY_LOCALES`
+         * (with Italian + English always paired if only one is currently enabled), so HeliBoard's
+         * DictionaryFacilitator loads both `main_it.dict` and `main_en.dict` simultaneously.
+         */
+        fun setDualLanguagePredictionEnabled(context: Context, enabled: Boolean) {
+            runCatching {
+                val p = context.prefs()
+                SubtypeSettings.init(context)
+                var subtypes = SubtypeSettings.getEnabledSubtypes(fallback = true)
+
+                if (enabled) {
+                    // Make sure both Italiano and English are enabled if user has at least one of them
+                    val hasIt = subtypes.any { it.locale().language == "it" }
+                    val hasEn = subtypes.any { it.locale().language == "en" }
+                    if (!hasIt) {
+                        val itSub = SubtypeSettings.getResourceSubtypesForLocale(Locale.ITALIAN).firstOrNull()
+                            ?: SubtypeUtilsAdditional.createDefaultSubtype(Locale.ITALIAN)
+                        SubtypeSettings.addEnabledSubtype(p, itSub)
+                    }
+                    if (!hasEn) {
+                        val enSub = SubtypeSettings.getResourceSubtypesForLocale(Locale.UK).firstOrNull()
+                            ?: SubtypeSettings.getResourceSubtypesForLocale(Locale.US).firstOrNull()
+                            ?: SubtypeUtilsAdditional.createDefaultSubtype(Locale.UK)
+                        SubtypeSettings.addEnabledSubtype(p, enSub)
+                    }
+                    SubtypeSettings.reloadEnabledSubtypes(context)
+                    subtypes = SubtypeSettings.getEnabledSubtypes(fallback = true)
+                }
+
+                val distinctLocales = subtypes.map { it.locale() }.distinctBy { it.language }
+                subtypes.toList().forEach { sub ->
+                    val current = sub.toSettingsSubtype()
+                    val updated = if (enabled) {
+                        val others = distinctLocales
+                            .filter { it.language != current.locale.language }
+                            .map { it.toLanguageTag() }
+                        if (others.isNotEmpty()) {
+                            current.with(ExtraValue.SECONDARY_LOCALES, others.joinToString(Separators.KV))
+                        } else {
+                            current
+                        }
+                    } else {
+                        current.without(ExtraValue.SECONDARY_LOCALES)
+                    }
+                    if (updated != current) {
+                        SubtypeUtilsAdditional.changeAdditionalSubtype(current, updated, context)
+                    }
+                }
+                if (RichInputMethodManager.isInitialized()) {
+                    RichInputMethodManager.getInstance().refreshSubtypeCaches()
+                }
+            }
         }
     }
 }

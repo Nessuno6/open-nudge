@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.text.InputType
 import android.util.Size
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +33,8 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import helium314.keyboard.event.Event
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.LatinIME
+import helium314.keyboard.latin.SuggestedWords
+import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.settings.Settings as HeliSettings
 import io.github.nessuno6.opennudge.MainActivity
@@ -40,6 +43,7 @@ import io.github.nessuno6.opennudge.core.NudgeActionExecutor
 import io.github.nessuno6.opennudge.core.NudgeItem
 import io.github.nessuno6.opennudge.core.NudgeKind
 import io.github.nessuno6.opennudge.core.NudgeRepository
+import io.github.nessuno6.opennudge.core.NudgeSettings
 import io.github.nessuno6.opennudge.core.NudgeSource
 import io.github.nessuno6.opennudge.core.SharedClipboardManager
 import io.github.nessuno6.opennudge.core.WritingAssistClient
@@ -77,6 +81,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private val drawerBodyHeightDp = mutableStateOf(310.dp)
     private val navBarHeightDp = mutableStateOf(48.dp)
     private val currentKeyboardMode = mutableStateOf("standard")
+    private val suggestedWordsState = mutableStateOf<List<SuggestedWordInfo>>(emptyList())
+    private val activeEditorPackage = mutableStateOf("")
+    private val nudgesAllowedForField = mutableStateOf(false)
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -89,6 +96,60 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         NudgeRepository.init(this)
         SharedClipboardManager.init(this)
         super.onCreate()
+    }
+
+    override fun onNudgeSuggestedWordsUpdated(suggestedWords: SuggestedWords) {
+        if (suggestedWords.isEmpty || suggestedWords.isPunctuationSuggestions) {
+            if (suggestedWordsState.value.isNotEmpty()) {
+                suggestedWordsState.value = emptyList()
+            }
+            return
+        }
+        val items = ArrayList<SuggestedWordInfo>(3)
+        val total = suggestedWords.size()
+        for (i in 0 until total) {
+            val info = suggestedWords.getInfo(i) ?: continue
+            val word = info.mWord?.trim().orEmpty()
+            if (word.isEmpty()) continue
+            if (items.any { it.mWord.equals(word, ignoreCase = false) }) continue
+            items.add(info)
+            if (items.size >= 3) break
+        }
+        suggestedWordsState.value = items
+    }
+
+    /**
+     * Now Nudge stays completely silent in URL bars, search bars, browsers, password fields,
+     * login/email/number fields, and launchers — only surfacing inside real messaging/compose fields
+     * or OpenNudge's own Playground.
+     */
+    private fun isNudgeEligibleField(editorInfo: EditorInfo?): Boolean {
+        if (editorInfo == null) return false
+        val pkg = editorInfo.packageName.orEmpty()
+        if (pkg.isBlank()) return false
+        if (pkg in NudgeSettings.HARD_BLOCKED_PACKAGES) return false
+        if (pkg in QUIET_NON_CHAT_PACKAGES) return false
+
+        val inputType = editorInfo.inputType
+        val cls = inputType and InputType.TYPE_MASK_CLASS
+        if (cls != InputType.TYPE_CLASS_TEXT) return false
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        if (variation == InputType.TYPE_TEXT_VARIATION_URI ||
+            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_FILTER
+        ) {
+            return false
+        }
+        val imeAction = editorInfo.imeOptions and EditorInfo.IME_MASK_ACTION
+        if (imeAction == EditorInfo.IME_ACTION_GO || imeAction == EditorInfo.IME_ACTION_SEARCH) {
+            return false
+        }
+        val settings = NudgeRepository.settings.value
+        return pkg == packageName || pkg in settings.allowlistedPackages
     }
 
     override fun getNudgeHeaderHeight(): Int {
@@ -216,6 +277,10 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                         drawerBodyHeight = drawerBodyHeightDp.value,
                         navBarHeight = navBarHeightDp.value,
                         currentKeyboardMode = currentKeyboardMode.value,
+                        suggestedWords = suggestedWordsState.value,
+                        activePackage = activeEditorPackage.value,
+                        nudgesAllowedForField = nudgesAllowedForField.value,
+                        onPickSuggestion = { info -> pickSuggestionManually(info) },
                         onSelectKeyboardMode = { mode -> selectKeyboardMode(mode) },
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
                         onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
@@ -278,28 +343,37 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         currentEditorInfo = editorInfo
+        val pkg = editorInfo?.packageName.orEmpty()
+        val eligible = isNudgeEligibleField(editorInfo)
+        activeEditorPackage.value = pkg
+        nudgesAllowedForField.value = eligible
+        suggestedWordsState.value = emptyList()
+
         keyboardWrapperView?.visibility = if (isDrawerExpanded) View.GONE else View.VISIBLE
         safeLifecycleEvent(Lifecycle.Event.ON_START)
         safeLifecycleEvent(Lifecycle.Event.ON_RESUME)
         super.onStartInputView(editorInfo, restarting)
         SharedClipboardManager.refreshFromSystem(this)
-        editorInfo?.packageName?.let { NudgeRepository.clearScreenContextIfDifferentPackage(it) }
+        NudgeRepository.clearScreenContextIfDifferentPackage(pkg)
 
-        val before = currentInputConnection?.getTextBeforeCursor(200, 0)?.toString().orEmpty()
-        if (before.length >= 6) {
-            NudgeRepository.ingestContext(
-                text = before,
-                source = NudgeSource.DRAFT,
-                sourcePackage = editorInfo?.packageName ?: "unknown",
-            )
+        if (eligible) {
+            val before = currentInputConnection?.getTextBeforeCursor(200, 0)?.toString().orEmpty()
+            if (before.length >= 8) {
+                NudgeRepository.ingestContext(
+                    text = before,
+                    source = NudgeSource.DRAFT,
+                    sourcePackage = pkg,
+                )
+            }
         }
     }
 
     override fun onEvent(event: Event) {
         super.onEvent(event)
+        if (!nudgesAllowedForField.value) return
         if (event.codePoint == Constants.CODE_SPACE || event.codePoint == Constants.CODE_ENTER) {
             val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty()
-            if (before.length >= 8) {
+            if (before.length >= 10) {
                 NudgeRepository.ingestContext(
                     text = before,
                     source = NudgeSource.DRAFT,
@@ -530,5 +604,19 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         const val SI_AUTHORITY = "com.nessuno6.systemintelligence.provider"
         const val SI_PERMISSION = "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
         const val JARVIS_PACKAGE = "com.nessuno6.jarvis"
+        private val QUIET_NON_CHAT_PACKAGES = setOf(
+            "com.sec.android.app.sbrowser",
+            "com.android.chrome",
+            "com.chrome.beta",
+            "org.mozilla.firefox",
+            "com.brave.browser",
+            "com.microsoft.emmx",
+            "com.opera.browser",
+            "com.duckduckgo.mobile.android",
+            "com.sec.android.app.launcher",
+            "com.google.android.googlequicksearchbox",
+            "com.android.settings",
+            "com.android.vending",
+        )
     }
 }

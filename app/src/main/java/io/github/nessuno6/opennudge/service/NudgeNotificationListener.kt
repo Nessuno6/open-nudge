@@ -26,6 +26,8 @@ class NudgeNotificationListener : NotificationListenerService() {
         if (pkg in NudgeSettings.HARD_BLOCKED_PACKAGES) return
         val settings = NudgeRepository.settings.value
         if (!settings.notificationContextEnabled) return
+        // Strictly ignore non-chat/non-allowlisted notifications so Now Nudge stays quiet unless needed
+        if (pkg !in settings.allowlistedPackages) return
         if (sbn.isOngoing) return
 
         val notification = sbn.notification ?: return
@@ -35,17 +37,15 @@ class NudgeNotificationListener : NotificationListenerService() {
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: ""
 
-        // Prefer MessagingStyle messages when present (WhatsApp, Telegram, Signal, Shell messaging)
+        // Only ingest real MessagingStyle chat threads (never generic system/promo banners)
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         val combinedText = if (messagingStyle != null && messagingStyle.messages.isNotEmpty()) {
-            messagingStyle.messages.takeLast(4).joinToString("\n") { msg ->
+            messagingStyle.messages.takeLast(2).joinToString("\n") { msg ->
                 val sender = msg.person?.name?.toString()
                 if (!sender.isNullOrBlank()) "$sender: ${msg.text}" else msg.text.toString()
             }
         } else {
-            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-            listOfNotNull(title.takeIf { it.isNotBlank() }, bigText ?: text).joinToString(" — ")
+            return
         }
 
         if (combinedText.isBlank()) return

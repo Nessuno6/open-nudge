@@ -82,6 +82,7 @@ import helium314.keyboard.latin.settings.Settings as HeliSettings
 import helium314.keyboard.latin.utils.prefs as heliPrefs
 import helium314.keyboard.settings.SettingsActivity as HeliBoardSettingsActivity
 import io.github.nessuno6.opennudge.BuildConfig
+import io.github.nessuno6.opennudge.OpenNudgeApplication
 import io.github.nessuno6.opennudge.R
 import io.github.nessuno6.opennudge.core.GeminiFallbackClient
 import io.github.nessuno6.opennudge.core.IntelligenceSyncClient
@@ -1034,6 +1035,7 @@ private fun MenuDetailPane(
                         var showSugg by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, Defaults.PREF_SHOW_SUGGESTIONS)) }
                         var autoCorrect by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTO_CORRECTION, Defaults.PREF_AUTO_CORRECTION)) }
                         var doubleSpacePeriod by remember { mutableStateOf(prefs.getBoolean("double_space_period", true)) }
+                        var dualLang by remember { mutableStateOf(OpenNudgeApplication.isDualLanguagePredictionEnabled(ctx)) }
                         OneUiCardGroup {
                             SamsungSettingsSwitchRow(
                                 title = "Auto capitalise",
@@ -1052,7 +1054,7 @@ private fun MenuDetailPane(
                             )
                             SamsungSettingsSwitchRow(
                                 title = "Predictive text",
-                                blueSummary = "English, Italiano",
+                                blueSummary = "Italiano, English (UK)",
                                 checked = showSugg,
                                 showSplitDivider = false,
                                 showDivider = true,
@@ -1067,7 +1069,7 @@ private fun MenuDetailPane(
                             )
                             SamsungSettingsSwitchRow(
                                 title = "Auto replace",
-                                blueSummary = "English, Italiano",
+                                blueSummary = "Italiano, English (UK)",
                                 checked = autoCorrect,
                                 showSplitDivider = false,
                                 showDivider = true,
@@ -1085,7 +1087,7 @@ private fun MenuDetailPane(
                                 blueSummary = null,
                                 checked = doubleSpacePeriod,
                                 showSplitDivider = false,
-                                showDivider = false,
+                                showDivider = true,
                                 onRowClick = {
                                     doubleSpacePeriod = !doubleSpacePeriod
                                     prefs.edit().putBoolean("double_space_period", doubleSpacePeriod).apply()
@@ -1093,6 +1095,21 @@ private fun MenuDetailPane(
                                 onCheckedChange = {
                                     doubleSpacePeriod = it
                                     prefs.edit().putBoolean("double_space_period", it).apply()
+                                },
+                            )
+                            SamsungSettingsSwitchRow(
+                                title = "Multilanguage text prediction",
+                                blueSummary = "Get predicted text in all of your supported input languages (IT + EN simultaneously)",
+                                checked = dualLang,
+                                showSplitDivider = false,
+                                showDivider = false,
+                                onRowClick = {
+                                    dualLang = !dualLang
+                                    OpenNudgeApplication.setDualLanguagePredictionEnabled(ctx, dualLang)
+                                },
+                                onCheckedChange = {
+                                    dualLang = it
+                                    OpenNudgeApplication.setDualLanguagePredictionEnabled(ctx, it)
                                 },
                             )
                         }

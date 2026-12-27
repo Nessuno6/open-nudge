@@ -1512,9 +1512,18 @@ public class LatinIME extends InputMethodService implements
         return null != mSuggestionStripView;
     }
 
+    protected void onNudgeSuggestedWordsUpdated(final SuggestedWords suggestedWords) {
+    }
+
     private void setSuggestedWords(final SuggestedWords suggestedWords) {
         final SettingsValues currentSettingsValues = mSettings.getCurrent();
         mInputLogic.setSuggestedWords(suggestedWords);
+        onNudgeSuggestedWordsUpdated(
+                currentSettingsValues.mSuggestionsEnabled
+                        || currentSettingsValues.mInputAttributes.mApplicationSpecifiedCompletionOn
+                        ? suggestedWords
+                        : SuggestedWords.getEmptyInstance()
+        );
         // TODO: Modify this when we support suggestions with hard keyboard
         if (!hasSuggestionStripView()) {
             return;
@@ -1599,6 +1608,7 @@ public class LatinIME extends InputMethodService implements
     // and there is a selection of text or it's the start of a line.
     @Override
     public void setNeutralSuggestionStrip() {
+        onNudgeSuggestedWordsUpdated(SuggestedWords.getEmptyInstance());
         final SettingsValues currentSettings = mSettings.getCurrent();
         if (tryShowClipboardSuggestion()) {
             // clipboard suggestion has been set

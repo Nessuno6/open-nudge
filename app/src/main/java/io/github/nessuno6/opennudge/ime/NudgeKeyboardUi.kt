@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import io.github.nessuno6.opennudge.R
 import io.github.nessuno6.opennudge.core.ClipboardEntry
 import io.github.nessuno6.opennudge.core.NudgeItem
@@ -121,6 +122,10 @@ fun NudgeStripOverlay(
     drawerBodyHeight: Dp = 310.dp,
     navBarHeight: Dp = 48.dp,
     currentKeyboardMode: String = "standard",
+    suggestedWords: List<SuggestedWordInfo> = emptyList(),
+    activePackage: String = "",
+    nudgesAllowedForField: Boolean = false,
+    onPickSuggestion: (SuggestedWordInfo) -> Unit = {},
     onSelectKeyboardMode: (String) -> Unit = {},
     onCommitText: (String) -> Unit,
     onReplaceActiveText: (String) -> Unit,
@@ -225,6 +230,10 @@ fun NudgeStripOverlay(
 
     LaunchedEffect(clipSuggestion?.id) {
         if (clipSuggestion != null) forceIconToolbar = false
+    }
+
+    LaunchedEffect(suggestedWords.firstOrNull()?.mWord, suggestedWords.size) {
+        if (suggestedWords.isNotEmpty()) forceIconToolbar = false
     }
 
     fun triggerAssist(
@@ -564,10 +573,18 @@ fun NudgeStripOverlay(
             }
 
             ActiveDrawer.NONE, ActiveDrawer.MORE -> {
+                // Strictly quiet Now Nudge: ONLY surface cues matching the current active app & eligible chat field
+                val visibleNudges = if (nudgesAllowedForField && activePackage.isNotBlank()) {
+                    nudges.filter { it.sourcePackage == activePackage }
+                } else {
+                    emptyList()
+                }
+                val showPredictions = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
+                    suggestedWords.isNotEmpty()
                 val showPasteCentered = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    nudges.isEmpty() && clipSuggestion != null
+                    !showPredictions && visibleNudges.isEmpty() && clipSuggestion != null
                 val showCuesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    nudges.isNotEmpty()
+                    !showPredictions && visibleNudges.isNotEmpty()
 
                 Box(
                     modifier = Modifier
@@ -577,6 +594,64 @@ fun NudgeStripOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     when {
+                        showPredictions -> {
+                            // Exact Samsung Keyboard live predictive text strip: [<]  word1  word2  word3  ...
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ToolbarBareIconButton(
+                                    // ONEUI-FALLBACK: keyboard_arrow_left
+                                    iconRes = R.drawable.nudge_ic_toolbar_toggle,
+                                    contentDescription = "Toolbar",
+                                    tint = iconTint,
+                                    onClick = { forceIconToolbar = true },
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    suggestedWords.take(3).forEachIndexed { idx, info ->
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(40.dp)
+                                                .clip(OneUiShapes.Thumb)
+                                                .recoilClickable(RecoilKind.Button, OneUiShapes.Thumb) {
+                                                    onPickSuggestion(info)
+                                                }
+                                                .padding(horizontal = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = info.mWord,
+                                                style = OneUi.type.listPrimary.copy(
+                                                    fontSize = 16.sp,
+                                                    fontWeight = if (idx == 1 && suggestedWords.size >= 2) {
+                                                        FontWeight.Medium
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    },
+                                                ),
+                                                color = iconTint,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                ToolbarBareIconButton(
+                                    // ONEUI-FALLBACK: more_horiz
+                                    iconRes = R.drawable.nudge_ic_more_dots,
+                                    contentDescription = "More tools",
+                                    tint = iconTint,
+                                    onClick = { setDrawer(ActiveDrawer.MORE) },
+                                )
+                            }
+                        }
+
                         showPasteCentered -> {
                             ToolbarBareIconButton(
                                 // ONEUI-FALLBACK: keyboard_arrow_left
@@ -618,7 +693,7 @@ fun NudgeStripOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    nudges.forEach { nudge ->
+                                    visibleNudges.forEach { nudge ->
                                         AiCuePill(
                                             text = nudge.label,
                                             iconRes = when (nudge.kind) {

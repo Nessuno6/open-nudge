@@ -46,9 +46,10 @@ object LocalProactiveCueEngine {
         """(?i)\b(?:in|for|tra|fra|di|timer)\s+(\d{1,3})\s*(?:min(?:ute)?s?|minuti|m)\b""",
     )
     private val splitBillRegex = Regex(
-        """(?i)(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euro|usd|\$|gbp)?\s*(?:/|÷|divided\s+by|diviso|split\s+(?:by|between|in)|in)\s*(\d{1,2})\b""",
+        """(?i)(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euro|usd|\$|gbp)?\s*(?:÷|divided\s+by|diviso|split\s+(?:by|between|in))\s*(\d{1,2})\b""",
     )
-    private val basicMathRegex = Regex("""\b(\d+(?:[.,]\d{1,2})?)\s*([+x*/-])\s*(\d+(?:[.,]\d{1,2})?)\b""")
+    // Only trigger local math when the user explicitly writes an equation ending in '=' (e.g. "96/4=" or "24 + 12 =")
+    private val basicMathRegex = Regex("""(?:^|\s)(\d+(?:[.,]\d{1,2})?)\s*([+x*÷/-])\s*(\d+(?:[.,]\d{1,2})?)\s*=(?:\s|$)""")
     private val currencyRegex = Regex("""(?i)\b(\d+(?:[.,]\d{1,2})?)\s*(usd|dollars?|dollari|gbp|pounds?|chf|eur|euro)\s+(?:in|to|a)\s+(eur|euro|usd|dollars?|gbp|chf)\b""")
 
     /**
@@ -405,7 +406,7 @@ object LocalProactiveCueEngine {
                 "+" -> a + b
                 "-" -> a - b
                 "*", "x" -> a * b
-                "/" -> a / b
+                "/", "÷" -> if (b == 0.0) return null else a / b
                 else -> return null
             }
             val formatted = if (abs(res - res.toLong()) < 1e-6) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
