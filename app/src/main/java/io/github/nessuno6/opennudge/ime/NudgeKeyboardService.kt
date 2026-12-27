@@ -66,6 +66,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private var currentEditorInfo: EditorInfo? = null
     private var nudgeHeaderView: ComposeView? = null
     private var keyboardWrapperView: View? = null
+    private var isDrawerExpanded: Boolean = false
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -138,8 +139,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                             )
                         },
                         onDrawerExpandedChange = { expanded ->
+                            isDrawerExpanded = expanded
                             keyboardWrapperView?.visibility = if (expanded) View.GONE else View.VISIBLE
-                            nudgeHeaderView?.post { updateInputViewShown() }
+                            nudgeHeaderView?.requestLayout()
                         },
                         onPasteClipboard = { entry -> pasteClipboardEntry(entry) },
                         onRunWritingAssist = { mode, text, tone, length ->
@@ -175,7 +177,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         currentEditorInfo = editorInfo
-        keyboardWrapperView?.visibility = View.VISIBLE
+        keyboardWrapperView?.visibility = if (isDrawerExpanded) View.GONE else View.VISIBLE
         safeLifecycleEvent(Lifecycle.Event.ON_START)
         safeLifecycleEvent(Lifecycle.Event.ON_RESUME)
         super.onStartInputView(editorInfo, restarting)
