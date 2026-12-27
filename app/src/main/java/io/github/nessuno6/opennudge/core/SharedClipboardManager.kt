@@ -12,7 +12,9 @@ import android.util.Base64
 import android.util.Size
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,7 +63,9 @@ object SharedClipboardManager {
     private const val KEY_HISTORY = "clipboard_history_json"
     private const val KEY_SYNC_ENABLED = "clipboard_sync_enabled"
     private const val KEY_SYNC_ROOM = "clipboard_sync_room"
+    private const val KEY_LAST_CLIP_SIG = "last_seen_clip_sig"
     private const val MAX_ITEMS = 40
+    // Exact Samsung Honeyboard SmartCandidate TTL (0x1D4C0 = 120,000 ms in Llq/c;.b() / Lsq/a;)
     private const val SUGGESTION_TTL_MS = 120_000L
     private const val SENSITIVE_TTL_MS = 60_000L
     private const val SYNC_PORT = 49261
@@ -92,6 +96,8 @@ object SharedClipboardManager {
     @Volatile private var initialized = false
     @Volatile private var appContext: Context? = null
     @Volatile private var lastBroadcastSignature: String = ""
+    @Volatile private var lastSeenClipSignature: String = ""
+    @Volatile private var suggestionExpiryJob: Job? = null
     @Volatile private var listenerStarted = false
 
     @Serializable
@@ -111,6 +117,7 @@ object SharedClipboardManager {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _syncEnabled.value = p.getBoolean(KEY_SYNC_ENABLED, true)
         _syncRoomKey.value = p.getString(KEY_SYNC_ROOM, "opennudge-private-lan") ?: "opennudge-private-lan"
+        lastSeenClipSignature = p.getString(KEY_LAST_CLIP_SIG, "") ?: ""
 
         val saved = p.getString(KEY_HISTORY, null)
         if (!saved.isNullOrBlank()) {
@@ -121,13 +128,14 @@ object SharedClipboardManager {
             }
         }
 
-        // Attach live Android ClipboardManager listener
+        // Attach live Android ClipboardManager listener (matches Samsung Lhq/c; event-driven model)
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.addPrimaryClipChangedListener {
-            captureCurrentPrimaryClip(ctx, cm)
+            captureCurrentPrimaryClip(ctx, cm, broadcastToPeers = true, fromListener = true)
         }
         if (cm != null) {
-            captureCurrentPrimaryClip(ctx, cm, broadcastToPeers = false)
+            // Cold-start sync: record current primaryClip into history ONLY if unseen, never re-pop old clip as Paste pill
+            captureCurrentPrimaryClip(ctx, cm, broadcastToPeers = false, fromListener = false)
         }
 
         startPeerSyncListener()
@@ -135,7 +143,7 @@ object SharedClipboardManager {
 
     fun refreshFromSystem(context: Context) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        captureCurrentPrimaryClip(context.applicationContext, cm, broadcastToPeers = false)
+        captureCurrentPrimaryClip(context.applicationContext, cm, broadcastToPeers = false, fromListener = false)
         pruneExpired()
     }
 
@@ -222,6 +230,8 @@ object SharedClipboardManager {
     }
 
     fun dismissSuggestion() {
+        suggestionExpiryJob?.cancel()
+        suggestionExpiryJob = null
         _suggestion.value = null
     }
 
@@ -289,10 +299,12 @@ object SharedClipboardManager {
         context: Context,
         cm: ClipboardManager,
         broadcastToPeers: Boolean = true,
+        fromListener: Boolean = true,
     ) {
         val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
         if (clip.itemCount == 0) return
         val desc = clip.description
+        val clipTimestamp = if (Build.VERSION.SDK_INT >= 26) desc?.timestamp ?: 0L else 0L
         val isSensitiveFlag = if (Build.VERSION.SDK_INT >= 33) {
             desc?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
         } else {
@@ -302,9 +314,18 @@ object SharedClipboardManager {
         val uri = item.uri
         val rawText = runCatching { item.coerceToText(context)?.toString() }.getOrNull().orEmpty().trim()
 
+        val sig = "$clipTimestamp|${uri?.toString() ?: rawText.hashCode()}"
+        // Match Samsung Honeyboard (Lhq/c; + Llq/c;): NEVER re-trigger a Paste pill for an already-seen clip!
+        if (sig == lastSeenClipSignature) return
+        lastSeenClipSignature = sig
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_LAST_CLIP_SIG, sig).apply()
+
+        val now = System.currentTimeMillis()
+        val effectiveTs = if (clipTimestamp > 0L && clipTimestamp <= now) clipTimestamp else now
+        val isFreshEnough = fromListener || (clipTimestamp > 0L && now - clipTimestamp <= SUGGESTION_TTL_MS)
+
         if (uri != null && (desc?.hasMimeType("image/*") == true || uri.toString().contains("image", true))) {
-            val existing = _history.value.firstOrNull { it.imageUri == uri.toString() }
-            if (existing != null && System.currentTimeMillis() - existing.timestampMs < 3000L) return
             val mime = (0 until (desc?.mimeTypeCount ?: 0))
                 .mapNotNull { desc?.getMimeType(it) }
                 .firstOrNull { it.startsWith("image/") } ?: "image/png"
@@ -313,7 +334,7 @@ object SharedClipboardManager {
                 text = "Image",
                 imageUri = uri.toString(),
                 mimeType = mime,
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = effectiveTs,
                 sensitive = isSensitiveFlag,
                 sourceDevice = Build.MODEL,
             )
@@ -324,23 +345,21 @@ object SharedClipboardManager {
                     persistThumbToDisk(context, entry.id, bmp)
                 }
             }
-            insertEntry(entry, showSuggestion = true)
+            insertEntry(entry, showSuggestion = isFreshEnough)
             return
         }
 
         if (rawText.isEmpty()) return
-        val existingTop = _history.value.firstOrNull { !it.pinned }
-        if (existingTop?.text == rawText && System.currentTimeMillis() - existingTop.timestampMs < 5000L) return
 
         val sensitive = isSensitiveFlag || isSensitiveText(rawText)
         val entry = ClipboardEntry(
             id = UUID.randomUUID().toString(),
             text = rawText.take(4000),
-            timestampMs = System.currentTimeMillis(),
+            timestampMs = effectiveTs,
             sensitive = sensitive,
             sourceDevice = Build.MODEL,
         )
-        insertEntry(entry, showSuggestion = true)
+        insertEntry(entry, showSuggestion = isFreshEnough)
         if (broadcastToPeers && !sensitive && _syncEnabled.value) {
             broadcastEntryToPeers(entry)
         }
@@ -358,6 +377,19 @@ object SharedClipboardManager {
         _history.value = next
         if (showSuggestion) {
             _suggestion.value = entry
+            val ttl = if (entry.sensitive) SENSITIVE_TTL_MS else SUGGESTION_TTL_MS
+            val remaining = (ttl - (System.currentTimeMillis() - entry.timestampMs)).coerceAtLeast(0L)
+            suggestionExpiryJob?.cancel()
+            if (remaining > 0L) {
+                suggestionExpiryJob = scope.launch {
+                    delay(remaining)
+                    if (_suggestion.value?.id == entry.id) {
+                        _suggestion.value = null
+                    }
+                }
+            } else {
+                _suggestion.value = null
+            }
         }
         persistHistory()
     }

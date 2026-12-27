@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
 import androidx.lifecycle.Lifecycle
@@ -84,6 +85,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private val suggestedWordsState = mutableStateOf<List<SuggestedWordInfo>>(emptyList())
     private val activeEditorPackage = mutableStateOf("")
     private val nudgesAllowedForField = mutableStateOf(false)
+    private val clipTextAllowedForField = mutableStateOf(true)
+    private val clipImageMimeTypesForField = mutableStateOf<List<String>>(emptyList())
+    private val isFieldEmptyForClip = mutableStateOf(true)
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -150,6 +154,39 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         }
         val settings = NudgeRepository.settings.value
         return pkg == packageName || pkg in settings.allowlistedPackages
+    }
+
+    /**
+     * Exact Samsung Honeyboard `smartCandidateVisibilityPolicy` (`Lmq/d;.a()`, `Lmq/d;.b()`, `LR6/c;.h()`):
+     * - Blocks clipboard suggestions in password fields or when `privateImeOptions` contains `disableSmartCandidate`.
+     * - Captures `EditorInfoCompat.getContentMimeTypes(editorInfo)` so image/screenshot Paste pills NEVER
+     *   appear in text-only search boxes (like Samsung Finder) or URL bars that don't accept image MIME types.
+     */
+    private fun updateClipboardFieldPolicy(editorInfo: EditorInfo?) {
+        if (editorInfo == null) {
+            clipTextAllowedForField.value = false
+            clipImageMimeTypesForField.value = emptyList()
+            isFieldEmptyForClip.value = false
+            return
+        }
+        val inputType = editorInfo.inputType
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val isPassword = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        val disabledByApp = editorInfo.privateImeOptions
+            ?.contains("disableSmartCandidate", ignoreCase = true) == true
+
+        clipTextAllowedForField.value = !isPassword && !disabledByApp
+        clipImageMimeTypesForField.value = if (isPassword || disabledByApp) {
+            emptyList()
+        } else {
+            EditorInfoCompat.getContentMimeTypes(editorInfo).toList()
+        }
+        val ic = currentInputConnection
+        val beforeEmpty = ic?.getTextBeforeCursor(1, 0).isNullOrEmpty()
+        val afterEmpty = ic?.getTextAfterCursor(1, 0).isNullOrEmpty()
+        isFieldEmptyForClip.value = beforeEmpty && afterEmpty
     }
 
     override fun getNudgeHeaderHeight(): Int {
@@ -280,6 +317,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                         suggestedWords = suggestedWordsState.value,
                         activePackage = activeEditorPackage.value,
                         nudgesAllowedForField = nudgesAllowedForField.value,
+                        clipTextAllowedForField = clipTextAllowedForField.value,
+                        clipImageMimeTypesForField = clipImageMimeTypesForField.value,
+                        isFieldEmptyForClip = isFieldEmptyForClip.value,
                         onPickSuggestion = { info -> pickSuggestionManually(info) },
                         onSelectKeyboardMode = { mode -> selectKeyboardMode(mode) },
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
@@ -348,6 +388,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         activeEditorPackage.value = pkg
         nudgesAllowedForField.value = eligible
         suggestedWordsState.value = emptyList()
+        updateClipboardFieldPolicy(editorInfo)
 
         keyboardWrapperView?.visibility = if (isDrawerExpanded) View.GONE else View.VISIBLE
         safeLifecycleEvent(Lifecycle.Event.ON_START)
@@ -368,8 +409,27 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         }
     }
 
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // Exact Samsung Honeyboard `Loq/a;.a()`: Paste suggestion only stays visible when field is empty
+        val afterEmpty = currentInputConnection?.getTextAfterCursor(1, 0).isNullOrEmpty()
+        isFieldEmptyForClip.value = (newSelStart == 0 && newSelEnd == 0 && afterEmpty)
+    }
+
     override fun onEvent(event: Event) {
         super.onEvent(event)
+        // Exact Samsung Honeyboard `Lmq/a;` + `Llq/c;.a()`: typing any character dismisses the Paste suggestion
+        if (event.codePoint >= 32 || event.codePoint == Constants.CODE_ENTER) {
+            SharedClipboardManager.dismissSuggestion()
+            isFieldEmptyForClip.value = false
+        }
         if (!nudgesAllowedForField.value) return
         if (event.codePoint == Constants.CODE_SPACE || event.codePoint == Constants.CODE_ENTER) {
             val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty()

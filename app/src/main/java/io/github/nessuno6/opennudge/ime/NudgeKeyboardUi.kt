@@ -125,6 +125,9 @@ fun NudgeStripOverlay(
     suggestedWords: List<SuggestedWordInfo> = emptyList(),
     activePackage: String = "",
     nudgesAllowedForField: Boolean = false,
+    clipTextAllowedForField: Boolean = true,
+    clipImageMimeTypesForField: List<String> = emptyList(),
+    isFieldEmptyForClip: Boolean = true,
     onPickSuggestion: (SuggestedWordInfo) -> Unit = {},
     onSelectKeyboardMode: (String) -> Unit = {},
     onCommitText: (String) -> Unit,
@@ -581,8 +584,23 @@ fun NudgeStripOverlay(
                 }
                 val showPredictions = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
                     suggestedWords.isNotEmpty()
+                // Exact Samsung Honeyboard SmartCandidate visibility check (Lmq/d;.b() + Loq/a;.a()):
+                // - Field must be empty (cursor at 0, nothing after cursor) and allowed (not password / disableSmartCandidate)
+                // - Image clip ONLY shown when active EditorInfo's contentMimeTypes accepts image/* or its MIME type!
+                val eligibleClip = clipSuggestion?.takeIf { entry ->
+                    if (!clipTextAllowedForField || !isFieldEmptyForClip) return@takeIf false
+                    if (entry.imageUri != null) {
+                        clipImageMimeTypesForField.any { m ->
+                            m.equals("*/*", ignoreCase = true) ||
+                                m.equals("image/*", ignoreCase = true) ||
+                                m.equals(entry.mimeType, ignoreCase = true)
+                        }
+                    } else {
+                        entry.text.isNotBlank()
+                    }
+                }
                 val showPasteCentered = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    !showPredictions && visibleNudges.isEmpty() && clipSuggestion != null
+                    !showPredictions && visibleNudges.isEmpty() && eligibleClip != null
                 val showCuesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
                     !showPredictions && visibleNudges.isNotEmpty()
 
@@ -659,9 +677,13 @@ fun NudgeStripOverlay(
                                 contentDescription = "Toolbar",
                                 tint = iconTint,
                                 modifier = Modifier.align(Alignment.CenterStart),
-                                onClick = { forceIconToolbar = true },
+                                onClick = {
+                                    // Match Samsung closeSmartCandidateAction (Llq/c;.a()): dismiss Paste pill permanently
+                                    SharedClipboardManager.dismissSuggestion()
+                                    forceIconToolbar = true
+                                },
                             )
-                            val sug = clipSuggestion!!
+                            val sug = eligibleClip!!
                             SamsungCenteredPastePill(
                                 entry = sug,
                                 fillBrush = aiFillBrush,
@@ -669,7 +691,10 @@ fun NudgeStripOverlay(
                                 auraColor = pasteAuraColor,
                                 textColor = iconTint,
                                 modifier = Modifier.align(Alignment.Center),
-                                onClick = { onPasteClipboard(sug) },
+                                onClick = {
+                                    onPasteClipboard(sug)
+                                    SharedClipboardManager.dismissSuggestion()
+                                },
                             )
                         }
 
