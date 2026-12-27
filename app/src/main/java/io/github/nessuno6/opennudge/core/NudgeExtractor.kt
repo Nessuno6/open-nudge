@@ -41,6 +41,14 @@ object NudgeExtractor {
     private val phoneRequestRegex = Regex("""\b(?:your|ur|tuo)\s+(?:phone|mobile|cell|number|numero|cellulare|contatto)\b""", RegexOption.IGNORE_CASE)
     private val addressRequestRegex = Regex("""\b(?:your|ur|tuo)\s+(?:home\s+|street\s+|shipping\s+)?(?:address|indirizzo|domicilio)\b""", RegexOption.IGNORE_CASE)
     private val ibanRequestRegex = Regex("""\b(?:iban|bonifico|bank\s+account|estremi\s+bancari)\b""", RegexOption.IGNORE_CASE)
+    private val scheduleContextRegex = Regex(
+        """\b(?:at|around|by|alle|verso\s+le|per\s+le|x\s+le|domani|stasera|oggi|tomorrow|tonight|today|luned[iì]|marted[iì]|mercoled[iì]|gioved[iì]|venerd[iì]|sabato|domenica|monday|tuesday|wednesday|thursday|friday|saturday|sunday|dinner|cena|lunch|pranzo|meeting|riunione|call|chiamata|dentist|dentista|flight|volo|appointment|appuntamento|coffee|caff[eè]|aperitivo|pizza|sushi|brunch)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val inviteOrPlanQuestionRegex = Regex(
+        """(?:\?|\b(?:ci\s+sei|sei\s+libero|sei\s+libera|ti\s+va|andiamo|facciamo|spostiamo|rimandiamo|free\s+at|are\s+you\s+free|want\s+to|wanna|down\s+for|shall\s+we|let'?s\s+meet|can\s+we\s+move|reschedule)\b)""",
+        RegexOption.IGNORE_CASE,
+    )
     private val italianHintRegex = Regex("""\b(?:ciao|domani|stasera|oggi|alle|verso|mandami|passami|ci\s+sei|sei\s+libero|spostare|rimandiamo|tuo|tua|foto|indirizzo|numero|dove|minuti|diviso|euro|volo|treno|prenotazione)\b""", RegexOption.IGNORE_CASE)
 
     private val eventKeywords = listOf(
@@ -132,11 +140,12 @@ object NudgeExtractor {
         val nudges = mutableListOf<NudgeItem>()
         val isItalian = italianHintRegex.containsMatchIn(lower)
 
-        // 1. Live Calendar Free/Busy Availability Check (Magic Cue + Now Nudge)
+        // 1. Live Calendar Free/Busy Availability Check (must have explicit time/day or invite question)
         val checkFreeScore = neuralHit(IntentClass.CALENDAR_CHECK_FREE)
         val parsedTime = parseTime(clean)
         val dayOffset = parseDayOffset(lower)
-        if (checkFreeScore != null) {
+        val hasScheduleCue = parsedTime != null || dayOffset != null || scheduleContextRegex.containsMatchIn(lower)
+        if (checkFreeScore != null && hasScheduleCue && inviteOrPlanQuestionRegex.containsMatchIn(lower)) {
             val cal = buildCalendarTime(dayOffset, parsedTime)
             LocalProactiveCueEngine.checkCalendarAvailability(
                 context = context,
@@ -179,49 +188,48 @@ object NudgeExtractor {
             }
         }
 
-        // 6. Address / Maps detection
+        // 6. Address / Maps detection (strictly grounded: never invent a place without a real match)
         val addressMatch = streetAddressRegex.find(clean)?.groupValues?.get(1)?.trim()
             ?: placeAtRegex.find(clean)?.groupValues?.get(1)?.trim()
         val mapsScore = neuralHit(IntentClass.OPEN_MAPS)
-        if (addressMatch != null || mapsScore != null) {
-            val query = addressMatch ?: extractFallbackPlace(clean)
-            if (!query.isNullOrBlank()) {
-                nudges += NudgeItem(
-                    id = "maps_${query.lowercase(Locale.ROOT).hashCode()}",
-                    kind = NudgeKind.OPEN_MAPS,
-                    label = "Maps: ${query.take(22)}",
-                    detail = buildDetail("Open \"$query\" in Maps", mapsScore),
-                    source = source,
-                    sourcePackage = sourcePackage,
-                    locationQuery = query,
-                    confidence = mapsScore,
-                    sourceEngine = "Local · Maps",
-                )
-            }
+        if (addressMatch != null) {
+            nudges += NudgeItem(
+                id = "maps_${addressMatch.lowercase(Locale.ROOT).hashCode()}",
+                kind = NudgeKind.OPEN_MAPS,
+                label = "Maps: ${addressMatch.take(22)}",
+                detail = buildDetail("Open \"$addressMatch\" in Maps", mapsScore),
+                source = source,
+                sourcePackage = sourcePackage,
+                locationQuery = addressMatch,
+                confidence = mapsScore,
+                sourceEngine = "Local · Maps",
+            )
         }
 
-        // 7. Calendar Event Add
+        // 7. Calendar Event Add — STRICTLY GROUNDED: never invent a fake "19:00" event without a real time or event+day!
         val eventLabel = eventKeywords.firstOrNull { (k, _) -> lower.contains(k) }?.second
         val calScore = neuralHit(IntentClass.CALENDAR_EVENT)
-        if ((parsedTime != null && checkFreeScore == null && timerScore == null) ||
-            (dayOffset != null && eventLabel != null) ||
-            calScore != null
-        ) {
+        val groundedTimeEvent = parsedTime != null && checkFreeScore == null && timerScore == null &&
+            (scheduleContextRegex.containsMatchIn(lower) || calScore != null)
+        val groundedDayEvent = dayOffset != null && eventLabel != null
+        if (groundedTimeEvent || groundedDayEvent) {
             val cal = buildCalendarTime(dayOffset, parsedTime)
-            val hour = cal.get(Calendar.HOUR_OF_DAY)
-            val minute = cal.get(Calendar.MINUTE)
             val title = conversationTitle?.takeIf { it.isNotBlank() && it != "Shell" }
                 ?: eventLabel
                 ?: "Event"
-            val timeStr = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
+            val whenSuffix = if (parsedTime != null) {
+                String.format(Locale.ROOT, "%02d:%02d", parsedTime.first, parsedTime.second)
+            } else {
+                if (dayOffset == 0) "Today" else if (dayOffset == 1) "Tomorrow" else "Calendar"
+            }
             nudges += NudgeItem(
-                id = "cal_${title.hashCode()}_$timeStr",
+                id = "cal_${title.hashCode()}_$whenSuffix",
                 kind = NudgeKind.CALENDAR_EVENT,
-                label = "Add: $title · $timeStr",
+                label = "Add: $title · $whenSuffix",
                 detail = buildDetail(
                     buildString {
-                        append("Add \"$title\" at $timeStr")
-                        if (addressMatch != null) append(" ($addressMatch)")
+                        append("Add \"$title\" ($whenSuffix)")
+                        if (addressMatch != null) append(" · $addressMatch")
                     },
                     calScore,
                 ),
@@ -235,11 +243,11 @@ object NudgeExtractor {
             )
         }
 
-        // 8. Inline Photo / Screenshot / Receipt Request
+        // 8. Inline Photo / Screenshot / Receipt Request (must contain explicit photo/image request)
         val photoMatch = photoRequestRegex.find(clean) ?: photoTopicFallbackRegex.find(clean)
         val photoScore = neuralHit(IntentClass.PICK_PHOTOS)
-        if (photoMatch != null || photoScore != null) {
-            val topic = photoMatch?.groupValues?.getOrNull(1)?.trim()
+        if (photoMatch != null) {
+            val topic = photoMatch.groupValues.getOrNull(1)?.trim()
                 ?.trimEnd('?', '.', '!', ',')
                 ?.takeIf { it.isNotBlank() }
             val chipLabel = if (topic != null) "Photos: ${topic.take(16)}" else "Pick photos"
@@ -259,9 +267,9 @@ object NudgeExtractor {
             )
         }
 
-        // 9. Local Autofill Vault (Email, Phone, Address, IBAN)
+        // 9. Local Autofill Vault (explicitly asked for email / phone / address / IBAN)
         val emailScore = neuralHit(IntentClass.AUTOFILL_EMAIL)
-        if ((emailRequestRegex.containsMatchIn(clean) || emailScore != null) && settings.snippetEmail.isNotBlank()) {
+        if (emailRequestRegex.containsMatchIn(clean) && settings.snippetEmail.isNotBlank()) {
             nudges += NudgeItem(
                 id = "autofill_email",
                 kind = NudgeKind.AUTOFILL_SNIPPET,
@@ -275,7 +283,7 @@ object NudgeExtractor {
             )
         }
         val phoneScore = neuralHit(IntentClass.AUTOFILL_PHONE)
-        if ((phoneRequestRegex.containsMatchIn(clean) || phoneScore != null) && settings.snippetPhone.isNotBlank()) {
+        if (phoneRequestRegex.containsMatchIn(clean) && settings.snippetPhone.isNotBlank()) {
             nudges += NudgeItem(
                 id = "autofill_phone",
                 kind = NudgeKind.AUTOFILL_SNIPPET,
@@ -289,7 +297,7 @@ object NudgeExtractor {
             )
         }
         val addrScore = neuralHit(IntentClass.AUTOFILL_ADDRESS)
-        if ((addressRequestRegex.containsMatchIn(clean) || addrScore != null) && settings.snippetAddress.isNotBlank()) {
+        if (addressRequestRegex.containsMatchIn(clean) && settings.snippetAddress.isNotBlank()) {
             nudges += NudgeItem(
                 id = "autofill_address",
                 kind = NudgeKind.AUTOFILL_SNIPPET,
@@ -303,7 +311,7 @@ object NudgeExtractor {
             )
         }
         val ibanScore = neuralHit(IntentClass.AUTOFILL_IBAN)
-        if ((ibanRequestRegex.containsMatchIn(clean) || ibanScore != null) && settings.snippetIban.isNotBlank()) {
+        if (ibanRequestRegex.containsMatchIn(clean) && settings.snippetIban.isNotBlank()) {
             nudges += NudgeItem(
                 id = "autofill_iban",
                 kind = NudgeKind.AUTOFILL_SNIPPET,
@@ -317,18 +325,23 @@ object NudgeExtractor {
             )
         }
 
-        // 10. Contextual Quick Replies (when no availability reply already covers it)
-        if (source != NudgeSource.DRAFT && nudges.none { it.kind == NudgeKind.CALENDAR_AVAILABILITY }) {
+        // 10. Contextual Quick Replies — ONLY when an actual scheduling/invite question was asked!
+        if (source != NudgeSource.DRAFT &&
+            nudges.none { it.kind == NudgeKind.CALENDAR_AVAILABILITY } &&
+            inviteOrPlanQuestionRegex.containsMatchIn(lower) &&
+            hasScheduleCue
+        ) {
+            val replyFloor = threshold.coerceAtLeast(0.78f)
             val confirmScore = pred?.score(IntentClass.REPLY_CONFIRM) ?: 0f
             val rescheduleScore = pred?.score(IntentClass.REPLY_RESCHEDULE) ?: 0f
             val checkScore = pred?.score(IntentClass.REPLY_CHECK) ?: 0f
 
             val bestReply: Pair<String, Float>? = when {
-                confirmScore >= threshold && confirmScore >= rescheduleScore && confirmScore >= checkScore ->
+                confirmScore >= replyFloor && confirmScore >= rescheduleScore && confirmScore >= checkScore ->
                     (if (isItalian) "Sì, ci sono!" else "Yes, I'm in!") to confirmScore
-                rescheduleScore >= threshold && rescheduleScore >= checkScore ->
+                rescheduleScore >= replyFloor && rescheduleScore >= checkScore ->
                     (if (isItalian) "Va bene, spostiamo." else "Works for me, let's do that.") to rescheduleScore
-                checkScore >= threshold ->
+                checkScore >= replyFloor ->
                     (if (isItalian) "Ok, controllo e ti dico!" else "Sounds good, let me check!") to checkScore
                 else -> null
             }

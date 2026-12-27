@@ -60,9 +60,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -93,6 +95,7 @@ import io.github.nessuno6.opennudge.ui.oneui.OneUiChip
 import io.github.nessuno6.opennudge.ui.oneui.OneUiDimens
 import io.github.nessuno6.opennudge.ui.oneui.OneUiDuration
 import io.github.nessuno6.opennudge.ui.oneui.OneUiEasing
+import io.github.nessuno6.opennudge.ui.oneui.OneUiGray
 import io.github.nessuno6.opennudge.ui.oneui.OneUiHeroScaffold
 import io.github.nessuno6.opennudge.ui.oneui.OneUiListRow
 import io.github.nessuno6.opennudge.ui.oneui.OneUiSectionLabel
@@ -276,6 +279,9 @@ fun OpenNudgeApp() {
                         selected = selected,
                         hazeState = hazeState,
                         onPickIme = onPickIme,
+                        onOpenImeSettings = onOpenImeSettings,
+                        onOpenHeliBoardSettings = onOpenHeliBoardSettings,
+                        onUpdateSettings = onUpdateSettings,
                         onSelect = { activeSection = it },
                     )
                 }
@@ -344,6 +350,9 @@ fun OpenNudgeApp() {
                         selected = null,
                         hazeState = hazeState,
                         onPickIme = onPickIme,
+                        onOpenImeSettings = onOpenImeSettings,
+                        onOpenHeliBoardSettings = onOpenHeliBoardSettings,
+                        onUpdateSettings = onUpdateSettings,
                         onSelect = { activeSection = it },
                     )
                 } else {
@@ -397,100 +406,310 @@ private fun MenuCategoryList(
     selected: MenuSection?,
     hazeState: HazeState,
     onPickIme: () -> Unit,
+    onOpenImeSettings: () -> Unit,
+    onOpenHeliBoardSettings: () -> Unit,
+    onUpdateSettings: ((NudgeSettings) -> NudgeSettings) -> Unit,
     onSelect: (MenuSection) -> Unit,
 ) {
-    val kbStatus = if (status.imeEnabled) "HeliBoard enabled" else "Tap to enable keyboard"
+    val c = OneUi.colors
+    val ctx = LocalContext.current
+    val clipSyncEnabled by SharedClipboardManager.syncEnabled.collectAsState()
+    val clipCount = SharedClipboardManager.history.collectAsState().value.size
+    val clipSyncStatus by SharedClipboardManager.lastSyncStatus.collectAsState()
+
     val aiStatus = buildString {
         append(if (telemetry.loaded) "Nano-Net v2 (${telemetry.sizeBytes / 1024} KB)" else "Local-first")
-        if (settings.geminiFallbackEnabled && status.hasGeminiKey) append(" · API last-resort on")
+        if (settings.geminiFallbackEnabled && status.hasGeminiKey) append(" · API last-resort")
         else append(" · 100% offline")
     }
     val privacySummary = buildList {
         if (status.calendarGranted) add("Calendar")
         if (status.contactsGranted) add("Contacts")
         if (status.notifEnabled) add("Notifications")
-        if (status.siGranted) add("SI")
-    }.joinToString(" · ").ifBlank { "Local sources & permissions" }
+        if (status.a11yEnabled) add("Screen")
+        if (status.siGranted) add("System Intelligence")
+    }.joinToString(", ").ifBlank { "Tap to configure" }
+    val lookingElseBg = if (c.isDark) Color(0xFF1A2233) else Color(0xFFE8EEF8) // ONEUI-OK: Samsung Settings "Looking for something else?" soft blue tint card
 
-    OneUiHeroScaffold(
-        title = "OpenNudge",
-        subtitle = if (status.imeEnabled) "HeliBoard · Local-first Magic Cue" else "Keyboard setup required",
-        actions = listOf(
-            OneUiAction(
-                icon = painterResource(R.drawable.oui_list_ic_keyboard),
-                label = "Switch keyboard",
-                onClick = onPickIme,
+    Box(Modifier.fillMaxSize().background(c.background)) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(hazeState)
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(
+                start = OneUiDimens.PageMargin,
+                end = OneUiDimens.PageMargin,
+                top = 104.dp,
+                bottom = 32.dp,
             ),
-        ),
-        upIcon = painterResource(R.drawable.oui_ic_foldable_send),
-        hazeState = hazeState,
-        bottomBar = null,
-    ) {
-        item(key = "group-core") {
-            OneUiCardGroup {
-                DividedMenuRow(
-                    section = MenuSection.KEYBOARD,
-                    summary = kbStatus,
-                    iconRes = R.drawable.oui_list_ic_keyboard,
-                    selected = selected == MenuSection.KEYBOARD,
-                    showDivider = true,
-                    onClick = { onSelect(MenuSection.KEYBOARD) },
-                )
-                DividedMenuRow(
-                    section = MenuSection.MODEL,
-                    summary = aiStatus,
-                    iconRes = R.drawable.oui_ic_summarize_notification,
-                    selected = selected == MenuSection.MODEL,
-                    showDivider = false,
-                    onClick = { onSelect(MenuSection.MODEL) },
-                )
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            // Card 1: Languages and types (exact match to sk_07_settings_1.png)
+            item(key = "sk-languages") {
+                OneUiCardGroup {
+                    SamsungSettingsRow(
+                        title = "Languages and types",
+                        blueSummary = if (status.imeEnabled) "English, Italiano" else "Tap to enable keyboard",
+                        selected = false,
+                        showDivider = false,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                }
+            }
+
+            // Section: Smart typing (exact match to sk_07_settings_1.png)
+            item(key = "sk-smart-typing") {
+                SamsungSettingsSectionHeader("Smart typing")
+                OneUiCardGroup {
+                    SamsungSettingsRow(
+                        title = "Writing assist",
+                        blueSummary = "AICore · Gemini Nano",
+                        selected = selected == MenuSection.MODEL,
+                        showDivider = true,
+                        onClick = { onSelect(MenuSection.MODEL) },
+                    )
+                    SamsungSettingsRow(
+                        title = "Now Nudge & Magic Cue",
+                        blueSummary = aiStatus,
+                        selected = false,
+                        showDivider = true,
+                        onClick = { onSelect(MenuSection.MODEL) },
+                    )
+                    SamsungSettingsRow(
+                        title = "Predictive text",
+                        blueSummary = "English, Italiano",
+                        selected = false,
+                        showDivider = true,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                    SamsungSettingsRow(
+                        title = "Auto replace",
+                        blueSummary = "English, Italiano",
+                        selected = false,
+                        showDivider = true,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                    SamsungSettingsRow(
+                        title = "Auto spell check",
+                        blueSummary = "English, Italiano",
+                        selected = false,
+                        showDivider = true,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                    SamsungSettingsRow(
+                        title = "Clipboard & cross-device sync",
+                        blueSummary = "$clipCount item(s) · $clipSyncStatus",
+                        selected = selected == MenuSection.KEYBOARD,
+                        showDivider = true,
+                        onClick = { onSelect(MenuSection.KEYBOARD) },
+                    )
+                    SamsungSettingsRow(
+                        title = "Autofill snippets",
+                        blueSummary = "Email, phone, address, IBAN",
+                        selected = selected == MenuSection.SNIPPETS,
+                        showDivider = true,
+                        onClick = { onSelect(MenuSection.SNIPPETS) },
+                    )
+                    SamsungSettingsRow(
+                        title = "More typing options",
+                        blueSummary = if (nudgeCount > 0) "$nudgeCount active cue(s)" else "Live playground & diagnostics",
+                        selected = selected == MenuSection.PLAYGROUND,
+                        showDivider = false,
+                        onClick = { onSelect(MenuSection.PLAYGROUND) },
+                    )
+                }
+            }
+
+            // Section: Style and layout (exact match to sk_07_settings_1.png & sk_08_settings_2.png)
+            item(key = "sk-style-layout") {
+                SamsungSettingsSectionHeader("Style and layout")
+                OneUiCardGroup {
+                    SamsungSettingsSwitchRow(
+                        title = "Keyboard toolbar",
+                        blueSummary = null,
+                        checked = settings.showNudgeStrip,
+                        showDivider = true,
+                        onCheckedChange = { checked -> onUpdateSettings { it.copy(showNudgeStrip = checked) } },
+                    )
+                    SamsungSettingsRow(
+                        title = "Theme",
+                        blueSummary = if (c.isDark) "Dark (One UI 9)" else "Light (One UI 9)",
+                        selected = false,
+                        showDivider = true,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                    SamsungSettingsRow(
+                        title = "Mode",
+                        blueSummary = "Standard keyboard, Split keyboard",
+                        selected = false,
+                        showDivider = true,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                    SamsungSettingsRow(
+                        title = "Size and layout",
+                        blueSummary = null,
+                        selected = false,
+                        showDivider = true,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                    SamsungSettingsRow(
+                        title = "Custom symbols",
+                        blueSummary = null,
+                        selected = false,
+                        showDivider = false,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                }
+            }
+
+            // Card: Swipe, touch, and feedback (exact match to sk_08_settings_2.png)
+            item(key = "sk-swipe-feedback") {
+                Spacer(Modifier.height(12.dp))
+                OneUiCardGroup {
+                    SamsungSettingsRow(
+                        title = "Swipe, touch, and feedback",
+                        blueSummary = null,
+                        selected = false,
+                        showDivider = false,
+                        onClick = onOpenHeliBoardSettings,
+                    )
+                }
+            }
+
+            // Card: Intelligence Sync & Clipboard (exact match to sk_08_settings_2.png)
+            item(key = "sk-ecosystem") {
+                Spacer(Modifier.height(12.dp))
+                OneUiCardGroup {
+                    SamsungSettingsRow(
+                        title = "Intelligence Sync Plugin",
+                        blueSummary = when {
+                            status.intelSync.hasChargingPeer -> "Charging peer: ${status.intelSync.peerName} (${status.intelSync.peerVia})"
+                            status.intelSync.paired -> "Paired · ${status.intelSync.peerVia}"
+                            status.intelSync.pluginInstalled -> "Installed · ready to pair"
+                            else -> "Not installed"
+                        },
+                        selected = false,
+                        showDivider = true,
+                        onClick = { onSelect(MenuSection.MODEL) },
+                    )
+                    SamsungSettingsSwitchRow(
+                        title = "Save & sync clipboard across devices",
+                        blueSummary = null,
+                        checked = clipSyncEnabled,
+                        showDivider = false,
+                        onCheckedChange = { SharedClipboardManager.setSyncEnabled(ctx, it) },
+                    )
+                }
+            }
+
+            // Section: Privacy (exact match to sk_09_settings_3.png)
+            item(key = "sk-privacy") {
+                SamsungSettingsSectionHeader("Privacy")
+                OneUiCardGroup {
+                    SamsungSettingsRow(
+                        title = "Permissions",
+                        blueSummary = privacySummary,
+                        selected = selected == MenuSection.PRIVACY,
+                        showDivider = false,
+                        onClick = { onSelect(MenuSection.PRIVACY) },
+                    )
+                }
+            }
+
+            // Card: About & Updates (exact match to sk_09_settings_3.png)
+            item(key = "sk-about") {
+                Spacer(Modifier.height(12.dp))
+                OneUiCardGroup {
+                    SamsungSettingsRow(
+                        title = "About OpenNudge Keyboard",
+                        blueSummary = if (updateInfo?.hasUpdate == true) {
+                            "Update available · v${updateInfo.latestVersion}"
+                        } else {
+                            "Version ${BuildConfig.VERSION_NAME}"
+                        },
+                        selected = selected == MenuSection.UPDATES,
+                        showDivider = false,
+                        onClick = { onSelect(MenuSection.UPDATES) },
+                    )
+                }
+            }
+
+            // Bottom soft-blue card: "Looking for something else?" (exact match to sk_09_settings_3.png)
+            item(key = "sk-looking-else") {
+                Spacer(Modifier.height(14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(OneUiShapes.Card)
+                        .background(lookingElseBg)
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Looking for something else?",
+                        style = OneUi.type.listPrimary.copy(fontSize = 17.sp, fontWeight = FontWeight.Normal),
+                        color = c.onSurface,
+                    )
+                    Text(
+                        text = "Switch active keyboard",
+                        style = OneUi.type.listPrimary.copy(fontSize = 16.sp),
+                        color = c.accent,
+                        modifier = Modifier
+                            .clip(OneUiShapes.Thumb)
+                            .recoilClickable(RecoilKind.Button, OneUiShapes.Thumb, onClick = onPickIme)
+                            .padding(vertical = 2.dp),
+                    )
+                    Text(
+                        text = "Manage Android keyboard list",
+                        style = OneUi.type.listPrimary.copy(fontSize = 16.sp),
+                        color = c.accent,
+                        modifier = Modifier
+                            .clip(OneUiShapes.Thumb)
+                            .recoilClickable(RecoilKind.Button, OneUiShapes.Thumb, onClick = onOpenImeSettings)
+                            .padding(vertical = 2.dp),
+                    )
+                    Text(
+                        text = "Advanced HeliBoard engine settings",
+                        style = OneUi.type.listPrimary.copy(fontSize = 16.sp),
+                        color = c.accent,
+                        modifier = Modifier
+                            .clip(OneUiShapes.Thumb)
+                            .recoilClickable(RecoilKind.Button, OneUiShapes.Thumb, onClick = onOpenHeliBoardSettings)
+                            .padding(vertical = 2.dp),
+                    )
+                }
             }
         }
 
-        item(key = "group-privacy-data") {
-            Spacer(Modifier.height(12.dp))
-            OneUiCardGroup {
-                DividedMenuRow(
-                    section = MenuSection.PRIVACY,
-                    summary = privacySummary,
-                    iconRes = R.drawable.oui_quick_panel_icon_eye_comfort_shield,
-                    selected = selected == MenuSection.PRIVACY,
-                    showDivider = true,
-                    onClick = { onSelect(MenuSection.PRIVACY) },
-                )
-                DividedMenuRow(
-                    section = MenuSection.SNIPPETS,
-                    summary = "Email, phone, address & IBAN",
-                    iconRes = R.drawable.oui_ic_stat_notify_email,
-                    selected = selected == MenuSection.SNIPPETS,
-                    showDivider = false,
-                    onClick = { onSelect(MenuSection.SNIPPETS) },
-                )
-            }
-        }
-
-        item(key = "group-tools-updates") {
-            Spacer(Modifier.height(12.dp))
-            OneUiCardGroup {
-                DividedMenuRow(
-                    section = MenuSection.PLAYGROUND,
-                    summary = if (nudgeCount > 0) "$nudgeCount active cue(s)" else "Try Magic Cue & Now Nudge live",
-                    iconRes = R.drawable.oui_ic_foldable_send,
-                    selected = selected == MenuSection.PLAYGROUND,
-                    showDivider = true,
-                    onClick = { onSelect(MenuSection.PLAYGROUND) },
-                )
-                DividedMenuRow(
-                    section = MenuSection.UPDATES,
-                    summary = if (updateInfo?.hasUpdate == true) {
-                        "v${updateInfo.latestVersion} available"
-                    } else {
-                        "v${BuildConfig.VERSION_NAME} · GitHub Releases"
-                    },
-                    iconRes = R.drawable.oui_ic_info,
-                    selected = selected == MenuSection.UPDATES,
-                    showDivider = false,
-                    onClick = { onSelect(MenuSection.UPDATES) },
+        // Exact Samsung Keyboard Settings compact top bar (sk_07_settings_1.png)
+        OneUiTopEdgeVeil(hazeState = hazeState)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(60.dp)
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "OpenNudge Keyboard",
+                style = OneUi.type.toolbarTitle.copy(fontSize = 21.sp, fontWeight = FontWeight.SemiBold),
+                color = c.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .recoilClickable(RecoilKind.Button, CircleShape, onClick = onPickIme),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.oui_list_ic_keyboard),
+                    contentDescription = "Switch keyboard",
+                    tint = c.onSurface,
+                    modifier = Modifier.size(21.dp),
                 )
             }
         }
@@ -498,24 +717,118 @@ private fun MenuCategoryList(
 }
 
 @Composable
-private fun DividedMenuRow(
-    section: MenuSection,
-    summary: String,
-    iconRes: Int,
+private fun SamsungSettingsSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = OneUi.type.sectionLabel.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+        color = OneUi.colors.onSurfaceVariant,
+        modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 7.dp),
+    )
+}
+
+@Composable
+private fun SamsungSettingsRow(
+    title: String,
+    blueSummary: String?,
     selected: Boolean,
     showDivider: Boolean,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) OneUi.colors.selectedCapsule else Color.Transparent
-    Box(Modifier.fillMaxWidth().background(bg)) {
-        OneUiListRow(
-            title = section.title,
-            summary = summary,
-            leadingIcon = painterResource(iconRes),
-            leadingCircleColor = null,
-            showDivider = showDivider,
-            onClick = onClick,
-        )
+    val c = OneUi.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (selected) c.selectedCapsule else Color.Transparent)
+            .recoilClickable(RecoilKind.Card, OneUiShapes.Thumb, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = if (blueSummary != null) 14.dp else 17.dp),
+        ) {
+            Text(
+                text = title,
+                style = OneUi.type.listPrimary.copy(fontSize = 17.sp, fontWeight = FontWeight.Normal),
+                color = c.onSurface,
+            )
+            if (!blueSummary.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = blueSummary,
+                    style = OneUi.type.listSecondary.copy(fontSize = 13.5.sp),
+                    color = c.accent,
+                )
+            }
+        }
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .height(0.5.dp)
+                    .background(c.divider),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SamsungSettingsSwitchRow(
+    title: String,
+    blueSummary: String?,
+    checked: Boolean,
+    showDivider: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = OneUi.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .recoilClickable(RecoilKind.Card, OneUiShapes.Thumb) { onCheckedChange(!checked) },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = OneUi.type.listPrimary.copy(fontSize = 17.sp, fontWeight = FontWeight.Normal),
+                    color = c.onSurface,
+                )
+                if (!blueSummary.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = blueSummary,
+                        style = OneUi.type.listSecondary.copy(fontSize = 13.5.sp),
+                        color = c.accent,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = OneUiGray.G01,
+                    checkedTrackColor = c.accent,
+                    uncheckedThumbColor = OneUiGray.G01,
+                    uncheckedTrackColor = c.surfaceContainerHigh,
+                    uncheckedBorderColor = Color.Transparent,
+                ),
+            )
+        }
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .height(0.5.dp)
+                    .background(c.divider),
+            )
+        }
     }
 }
 

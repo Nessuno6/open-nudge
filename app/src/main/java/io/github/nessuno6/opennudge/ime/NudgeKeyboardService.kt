@@ -26,8 +26,10 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import helium314.keyboard.event.Event
+import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.LatinIME
 import helium314.keyboard.latin.common.Constants
+import io.github.nessuno6.opennudge.MainActivity
 import io.github.nessuno6.opennudge.core.ClipboardEntry
 import io.github.nessuno6.opennudge.core.NudgeActionExecutor
 import io.github.nessuno6.opennudge.core.NudgeItem
@@ -63,6 +65,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     private var currentEditorInfo: EditorInfo? = null
     private var nudgeHeaderView: ComposeView? = null
+    private var keyboardWrapperView: View? = null
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -78,6 +81,10 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun getNudgeHeaderHeight(): Int {
+        // When a full-height drawer (Clipboard / Writing Assist / More) replaces the keyboard
+        // wrapper, mainFrame height already equals the drawer height; returning 0 avoids
+        // double-counting the height in LatinIME.onComputeInsets().
+        if (keyboardWrapperView?.visibility == View.GONE) return 0
         val header = nudgeHeaderView ?: return 0
         return if (header.visibility == View.VISIBLE) header.height else 0
     }
@@ -101,6 +108,9 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         val mainFrame = inputView.findViewById<LinearLayout>(
             helium314.keyboard.latin.R.id.main_keyboard_frame,
         ) ?: return
+        keyboardWrapperView = inputView.findViewById(
+            helium314.keyboard.latin.R.id.keyboard_view_wrapper,
+        )
 
         val existing = nudgeHeaderView
         if (existing != null && existing.parent === mainFrame) return
@@ -117,6 +127,20 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
                         onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
                         onReadActiveText = { readActiveInputText() },
+                        onBackspace = { currentInputConnection?.deleteSurroundingText(1, 0) },
+                        onOpenEmoji = {
+                            keyboardWrapperView?.visibility = View.VISIBLE
+                            onCodeInput(
+                                KeyCode.EMOJI,
+                                Constants.NOT_A_COORDINATE,
+                                Constants.NOT_A_COORDINATE,
+                                false,
+                            )
+                        },
+                        onDrawerExpandedChange = { expanded ->
+                            keyboardWrapperView?.visibility = if (expanded) View.GONE else View.VISIBLE
+                            nudgeHeaderView?.post { updateInputViewShown() }
+                        },
                         onPasteClipboard = { entry -> pasteClipboardEntry(entry) },
                         onRunWritingAssist = { mode, text, tone, length ->
                             WritingAssistClient.run(
@@ -132,7 +156,8 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                         onLoadPhotos = { query -> loadPhotosWithSiFallback(query) },
                         onAttachPhoto = { photo -> commitPhoto(photo) },
                         onAskJarvis = { askJarvisWithCurrentDraft() },
-                        onOpenKeyboardSettings = { launchSettings() },
+                        onOpenKeyboardSettings = { launchOpenNudgeSettings() },
+                        onOpenHeliBoardSettings = { launchSettings() },
                     )
                 }
             }
@@ -150,10 +175,12 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         currentEditorInfo = editorInfo
+        keyboardWrapperView?.visibility = View.VISIBLE
         safeLifecycleEvent(Lifecycle.Event.ON_START)
         safeLifecycleEvent(Lifecycle.Event.ON_RESUME)
         super.onStartInputView(editorInfo, restarting)
         SharedClipboardManager.refreshFromSystem(this)
+        editorInfo?.packageName?.let { NudgeRepository.clearScreenContextIfDifferentPackage(it) }
 
         val before = currentInputConnection?.getTextBeforeCursor(200, 0)?.toString().orEmpty()
         if (before.length >= 6) {
@@ -192,6 +219,15 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         // caused IllegalStateException on IME switch.
         super.onDestroy()
         safeLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+    }
+
+    private fun launchOpenNudgeSettings() {
+        runCatching {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }
     }
 
     private fun readActiveInputText(): String {

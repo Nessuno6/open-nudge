@@ -91,6 +91,21 @@ object NudgeRepository {
             .apply()
     }
 
+    private const val NUDGE_TTL_MS = 90_000L
+
+    @Volatile
+    private var activePackage: String? = null
+
+    fun clearScreenContextIfDifferentPackage(pkg: String) {
+        if (activePackage != null && activePackage != pkg) {
+            activePackage = pkg
+            _nudges.value = _nudges.value.filter { it.source == NudgeSource.NOTIFICATION && !isExpired(it) }
+        }
+    }
+
+    private fun isExpired(item: NudgeItem): Boolean =
+        System.currentTimeMillis() - item.timestampMs > NUDGE_TTL_MS
+
     fun ingestContext(
         text: String,
         source: NudgeSource,
@@ -111,11 +126,30 @@ object NudgeRepository {
                 conversationTitle = conversationTitle,
             )
             _telemetry.value = OnDeviceNudgeModel.telemetry()
-            if (fresh.isEmpty()) return@launch
-            val merged = (fresh + _nudges.value)
+
+            if (source == NudgeSource.SCREEN_CONTEXT || source == NudgeSource.DRAFT) {
+                activePackage = sourcePackage
+                // Grounded live screen context replaces stale screen/draft cues immediately
+                val recentNotifs = _nudges.value.filter {
+                    it.source == NudgeSource.NOTIFICATION &&
+                        it.sourcePackage == sourcePackage &&
+                        !isExpired(it)
+                }
+                _nudges.value = (fresh + recentNotifs)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.timestampMs }
+                    .take(5)
+                return@launch
+            }
+
+            if (fresh.isEmpty()) {
+                _nudges.value = _nudges.value.filterNot { isExpired(it) }
+                return@launch
+            }
+            val merged = (fresh + _nudges.value.filterNot { isExpired(it) })
                 .distinctBy { it.id }
                 .sortedByDescending { it.timestampMs }
-                .take(8)
+                .take(6)
             _nudges.value = merged
         }
     }

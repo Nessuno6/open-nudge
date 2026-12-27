@@ -25,8 +25,8 @@ class LocaleKeyboardInfos(dataStream: InputStream?, locale: Locale) {
     val labelSymbolInNumpad = "!?#"
     var labelAlphabet = "ABC"
         private set
-    private var labelShiftSymbol = "= \\\\ <"
-    private var labelShiftSymbolTablet = "~ [ <"
+    private var labelShiftSymbol = "1/2"
+    private var labelShiftSymbolTablet = "1/2"
     var labelComma = ","
         private set
     var labelPeriod = "."
