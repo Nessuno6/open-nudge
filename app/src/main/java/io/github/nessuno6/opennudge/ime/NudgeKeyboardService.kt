@@ -180,6 +180,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     override fun pickSuggestionManually(suggestionInfo: SuggestedWordInfo?) {
         SharedClipboardManager.dismissSuggestion()
+        NudgeRepository.dismissSuggestedReplies()
         isFieldEmptyForClip.value = false
         super.pickSuggestionManually(suggestionInfo)
     }
@@ -424,6 +425,11 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                             )
                         },
                         onExecuteNudge = { nudge -> executeNudge(nudge) },
+                        onInsertSuggestedReply = { reply ->
+                            currentInputConnection?.commitText(reply, 1)
+                            NudgeRepository.dismissSuggestedReplies()
+                            isFieldEmptyForClip.value = false
+                        },
                         onLoadPhotos = { query -> loadPhotosWithSiFallback(query) },
                         onAttachPhoto = { photo -> commitPhoto(photo) },
                         onAskJarvis = { askJarvisWithCurrentDraft() },
@@ -497,6 +503,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         super.onEvent(event)
         if (event.codePoint >= 32 || event.codePoint == Constants.CODE_ENTER) {
             SharedClipboardManager.dismissSuggestion()
+            NudgeRepository.dismissSuggestedReplies()
             isFieldEmptyForClip.value = false
         }
         if (!nudgesAllowedForField.value) return

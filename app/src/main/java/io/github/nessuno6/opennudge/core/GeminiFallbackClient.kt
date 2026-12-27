@@ -273,6 +273,46 @@ object GeminiFallbackClient {
         }
     }
 
+    suspend fun querySuggestedRepliesLastResort(
+        context: Context,
+        redactedTranscript: String,
+        systemInstruction: String,
+        settings: NudgeSettings,
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val apiKey = loadApiKey(context)?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (todayCallCount(context) >= settings.geminiDailyLimit) return@withContext null
+
+        val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 3500
+            readTimeout = 6000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            val body = json.encodeToString(
+                InteractionRequest.serializer(),
+                InteractionRequest(
+                    model = settings.geminiModel.ifBlank { "gemini-helium" },
+                    input = redactedTranscript.take(1200),
+                    systemInstruction = systemInstruction,
+                    store = false,
+                ),
+            )
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return@withContext null
+            incrementTodayCount(context)
+            OnDeviceNudgeModel.recordApiFallback()
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            val resp = json.decodeFromString(InteractionResponse.serializer(), raw)
+            val text = resp.outputs.firstOrNull { !it.text.isNullOrBlank() }?.text?.trim().orEmpty()
+            if (text.isBlank()) null else (text to "Gemini API (fallback)")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return it }

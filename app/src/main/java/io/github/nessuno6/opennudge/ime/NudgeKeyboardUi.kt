@@ -59,6 +59,7 @@ import io.github.nessuno6.opennudge.core.NudgeItem
 import io.github.nessuno6.opennudge.core.NudgeKind
 import io.github.nessuno6.opennudge.core.NudgeRepository
 import io.github.nessuno6.opennudge.core.SharedClipboardManager
+import io.github.nessuno6.opennudge.core.SuggestedRepliesEngine
 import io.github.nessuno6.opennudge.core.WritingAssistClient
 import io.github.nessuno6.opennudge.ui.oneui.OneUi
 import io.github.nessuno6.opennudge.ui.oneui.OneUiChip
@@ -136,6 +137,7 @@ fun NudgeStripOverlay(
     onPasteClipboard: suspend (ClipboardEntry) -> Boolean,
     onRunWritingAssist: suspend (WritingAssistClient.Mode, String, String, String) -> WritingAssistClient.Response,
     onExecuteNudge: (NudgeItem) -> Unit,
+    onInsertSuggestedReply: (String) -> Unit = {},
     onLoadPhotos: suspend (String?) -> List<KeyboardPhoto>,
     onAttachPhoto: suspend (KeyboardPhoto) -> Boolean,
     onAskJarvis: () -> Unit,
@@ -146,6 +148,7 @@ fun NudgeStripOverlay(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val nudges by NudgeRepository.nudges.collectAsState()
+    val suggestedRepliesState by NudgeRepository.suggestedReplies.collectAsState()
     val settings by NudgeRepository.settings.collectAsState()
     val clipHistory by SharedClipboardManager.history.collectAsState()
     val clipSuggestion by SharedClipboardManager.suggestion.collectAsState()
@@ -246,6 +249,10 @@ fun NudgeStripOverlay(
 
     LaunchedEffect(clipSuggestion?.id) {
         if (clipSuggestion != null) forceIconToolbar = false
+    }
+
+    LaunchedEffect(suggestedRepliesState?.lastIncomingHash, suggestedRepliesState?.timestampMs) {
+        if (suggestedRepliesState != null) forceIconToolbar = false
     }
 
     LaunchedEffect(suggestedWords.firstOrNull()?.mWord, suggestedWords.size) {
@@ -601,6 +608,20 @@ fun NudgeStripOverlay(
                 } else {
                     emptyList()
                 }
+                // Samsung-style Suggested Replies: ONLY inside allowlisted chat fields when input box is empty
+                // and latest message in the active package is incoming.
+                val visibleSuggestedReplies = if (
+                    SuggestedRepliesEngine.isSuggestedRepliesVisible(
+                        state = suggestedRepliesState,
+                        nudgesAllowedForField = nudgesAllowedForField,
+                        isFieldEmpty = isFieldEmptyForClip,
+                        activePackage = activePackage,
+                    )
+                ) {
+                    suggestedRepliesState?.replies.orEmpty()
+                } else {
+                    emptyList()
+                }
                 val showPredictions = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
                     suggestedWords.isNotEmpty()
                 // Exact Samsung Honeyboard SmartCandidate visibility check:
@@ -615,9 +636,11 @@ fun NudgeStripOverlay(
                     )
                 }
                 val showPasteCentered = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    !showPredictions && visibleNudges.isEmpty() && eligibleClip != null
+                    !showPredictions && visibleNudges.isEmpty() && visibleSuggestedReplies.isEmpty() && eligibleClip != null
+                val showSuggestedRepliesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
+                    !showPredictions && visibleSuggestedReplies.isNotEmpty()
                 val showCuesRow = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
-                    !showPredictions && visibleNudges.isNotEmpty()
+                    !showPredictions && !showSuggestedRepliesRow && visibleNudges.isNotEmpty()
 
                 Box(
                     modifier = Modifier
@@ -711,6 +734,67 @@ fun NudgeStripOverlay(
                                     scope.launch { onPasteClipboard(sug) }
                                 },
                             )
+                        }
+
+                        showSuggestedRepliesRow -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ToolbarBareIconButton(
+                                    // ONEUI-FALLBACK: keyboard_arrow_left
+                                    iconRes = R.drawable.nudge_ic_toolbar_toggle,
+                                    contentDescription = "Toolbar",
+                                    tint = iconTint,
+                                    onClick = {
+                                        NudgeRepository.dismissSuggestedReplies()
+                                        forceIconToolbar = true
+                                    },
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    visibleSuggestedReplies.forEach { reply ->
+                                        AiCuePill(
+                                            text = reply,
+                                            iconRes = R.drawable.oui_ic_foldable_send,
+                                            borderBrush = aiBorderBrush,
+                                            fillBrush = aiFillBrush,
+                                            onClick = { onInsertSuggestedReply(reply) },
+                                        )
+                                    }
+                                    visibleNudges
+                                        .filterNot { it.kind == NudgeKind.QUICK_REPLY }
+                                        .forEach { nudge ->
+                                            AiCuePill(
+                                                text = nudge.label,
+                                                iconRes = when (nudge.kind) {
+                                                    NudgeKind.CALENDAR_EVENT, NudgeKind.CALENDAR_AVAILABILITY -> R.drawable.oui_ic_summarize_notification
+                                                    NudgeKind.OPEN_MAPS -> R.drawable.oui_subscreen_notification_icon_open_app
+                                                    NudgeKind.PICK_PHOTOS -> R.drawable.oui_ic_screen_capture
+                                                    NudgeKind.CONTACT_INFO, NudgeKind.AUTOFILL_SNIPPET -> R.drawable.oui_ic_stat_notify_email
+                                                    NudgeKind.BOOKING_RECALL, NudgeKind.MATH_RESULT, NudgeKind.SET_TIMER -> R.drawable.oui_ic_info
+                                                    NudgeKind.QUICK_REPLY -> R.drawable.oui_ic_foldable_send
+                                                },
+                                                borderBrush = aiBorderBrush,
+                                                fillBrush = aiFillBrush,
+                                                onClick = {
+                                                    if (nudge.kind == NudgeKind.PICK_PHOTOS) {
+                                                        activePhotoQuery = nudge.photoQuery
+                                                        setDrawer(ActiveDrawer.PHOTOS)
+                                                    } else {
+                                                        onExecuteNudge(nudge)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                }
+                            }
                         }
 
                         showCuesRow -> {

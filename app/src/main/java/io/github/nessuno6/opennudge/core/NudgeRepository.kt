@@ -24,6 +24,9 @@ object NudgeRepository {
     private val _nudges = MutableStateFlow<List<NudgeItem>>(emptyList())
     val nudges: StateFlow<List<NudgeItem>> = _nudges.asStateFlow()
 
+    private val _suggestedReplies = MutableStateFlow<SuggestedRepliesState?>(null)
+    val suggestedReplies: StateFlow<SuggestedRepliesState?> = _suggestedReplies.asStateFlow()
+
     private val _settings = MutableStateFlow(NudgeSettings())
     val settings: StateFlow<NudgeSettings> = _settings.asStateFlow()
 
@@ -75,7 +78,9 @@ object NudgeRepository {
         if (!next.showNudgeStrip) {
             screenJob?.cancel()
             draftJob?.cancel()
+            replyJob?.cancel()
             _nudges.value = emptyList()
+            _suggestedReplies.value = null
         }
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         p.edit()
@@ -108,6 +113,9 @@ object NudgeRepository {
     @Volatile
     private var draftJob: Job? = null
 
+    @Volatile
+    private var replyJob: Job? = null
+
     fun clearScreenContextIfDifferentPackage(pkg: String) {
         if (activePackage != pkg) {
             activePackage = pkg
@@ -115,13 +123,99 @@ object NudgeRepository {
             draftJob?.cancel()
             // Keep ONLY fresh cues belonging to this exact package (never leak across apps)
             _nudges.value = _nudges.value.filter { it.sourcePackage == pkg && !isExpired(it) }
+            val currentReplies = _suggestedReplies.value
+            if (currentReplies != null && (currentReplies.sourcePackage != pkg || isRepliesExpired(currentReplies))) {
+                _suggestedReplies.value = null
+            }
         } else {
             _nudges.value = _nudges.value.filterNot { isExpired(it) }
+            val currentReplies = _suggestedReplies.value
+            if (currentReplies != null && isRepliesExpired(currentReplies)) {
+                _suggestedReplies.value = null
+            }
         }
     }
 
     private fun isExpired(item: NudgeItem): Boolean =
         System.currentTimeMillis() - item.timestampMs > NUDGE_TTL_MS
+
+    private fun isRepliesExpired(state: SuggestedRepliesState): Boolean =
+        System.currentTimeMillis() - state.timestampMs > SuggestedRepliesEngine.REPLY_TTL_MS
+
+    /**
+     * Ingests a multi-turn chat thread (last 5–7 turns with `isSelf` roles) for Samsung-style
+     * Suggested Replies. Immediately clears replies when the latest turn is outgoing (`isSelf == true`).
+     */
+    fun ingestConversationTurns(
+        sourcePackage: String,
+        conversationTitle: String?,
+        turns: List<ChatTurn>,
+        source: NudgeSource,
+    ) {
+        if (sourcePackage in NudgeSettings.HARD_BLOCKED_PACKAGES) return
+        val cfg = _settings.value
+        if (!cfg.showNudgeStrip) return
+        if (source != NudgeSource.PLAYGROUND && sourcePackage !in cfg.allowlistedPackages) return
+
+        val lastTurn = turns.lastOrNull()
+        if (lastTurn == null || lastTurn.isSelf) {
+            // User already replied -> clear Suggested Replies immediately
+            if (_suggestedReplies.value?.sourcePackage == sourcePackage) {
+                replyJob?.cancel()
+                _suggestedReplies.value = null
+            }
+            return
+        }
+
+        if (!SuggestedRepliesEngine.shouldGenerateReplies(turns)) return
+
+        val incomingHash = SuggestedRepliesEngine.computeLastIncomingHash(turns)
+        val existing = _suggestedReplies.value
+        if (existing != null &&
+            existing.sourcePackage == sourcePackage &&
+            existing.lastIncomingHash == incomingHash &&
+            !isRepliesExpired(existing)
+        ) {
+            return
+        }
+
+        replyJob?.cancel()
+        replyJob = scope.launch {
+            val generated = SuggestedRepliesEngine.generate(
+                context = appContext,
+                packageName = sourcePackage,
+                conversationTitle = conversationTitle,
+                turns = turns,
+                settings = cfg,
+            )
+            if (generated != null && generated.replies.isNotEmpty()) {
+                val activePkg = activePackage
+                if (activePkg == null || activePkg == sourcePackage || source == NudgeSource.NOTIFICATION || source == NudgeSource.PLAYGROUND) {
+                    _suggestedReplies.value = generated
+                }
+            }
+        }
+    }
+
+    /** Directly sets replies for Playground testing when AICore/SI isn't connected on-device. */
+    fun setSimulatedSuggestedReplies(
+        sourcePackage: String,
+        replies: List<String>,
+        engine: String = "Playground preview",
+    ) {
+        if (replies.isEmpty()) return
+        _suggestedReplies.value = SuggestedRepliesState(
+            sourcePackage = sourcePackage,
+            lastIncomingHash = replies.hashCode(),
+            replies = replies.take(3),
+            engine = engine,
+        )
+    }
+
+    fun dismissSuggestedReplies() {
+        replyJob?.cancel()
+        _suggestedReplies.value = null
+    }
 
     fun ingestContext(
         text: String,
@@ -193,7 +287,9 @@ object NudgeRepository {
     }
 
     fun clearAll() {
+        replyJob?.cancel()
         _nudges.value = emptyList()
+        _suggestedReplies.value = null
         _lastContextPreview.value = null
     }
 }

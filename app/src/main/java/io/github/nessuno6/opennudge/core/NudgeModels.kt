@@ -23,6 +23,21 @@ enum class NudgeSource {
     DRAFT,
 }
 
+data class ChatTurn(
+    val sender: String,
+    val text: String,
+    val isSelf: Boolean,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class SuggestedRepliesState(
+    val sourcePackage: String,
+    val lastIncomingHash: Int,
+    val replies: List<String>,
+    val engine: String = "Gemini Nano (AICore)",
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
 data class NudgeItem(
     val id: String,
     val kind: NudgeKind,
