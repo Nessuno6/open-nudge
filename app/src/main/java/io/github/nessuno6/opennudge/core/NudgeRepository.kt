@@ -3,6 +3,7 @@ package io.github.nessuno6.opennudge.core
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,9 +58,9 @@ object NudgeRepository {
             notificationContextEnabled = p.getBoolean("notif_enabled", true),
             allowlistedPackages = p.getStringSet("allowlist", NudgeSettings.DEFAULT_ALLOWLIST)
                 ?.toSet() ?: NudgeSettings.DEFAULT_ALLOWLIST,
-            snippetEmail = p.getString("snippet_email", "me@example.com") ?: "me@example.com",
-            snippetPhone = p.getString("snippet_phone", "+39 333 000 0000") ?: "+39 333 000 0000",
-            snippetAddress = p.getString("snippet_address", "Via Torino 12, Milano") ?: "Via Torino 12, Milano",
+            snippetEmail = p.getString("snippet_email", "") ?: "",
+            snippetPhone = p.getString("snippet_phone", "") ?: "",
+            snippetAddress = p.getString("snippet_address", "") ?: "",
             snippetIban = p.getString("snippet_iban", "") ?: "",
         )
         scope.launch {
@@ -71,6 +72,11 @@ object NudgeRepository {
     fun updateSettings(context: Context, transform: (NudgeSettings) -> NudgeSettings) {
         val next = transform(_settings.value)
         _settings.value = next
+        if (!next.showNudgeStrip) {
+            screenJob?.cancel()
+            draftJob?.cancel()
+            _nudges.value = emptyList()
+        }
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         p.edit()
             .putBoolean("neural_enabled", next.neuralModelEnabled)
@@ -96,9 +102,17 @@ object NudgeRepository {
     @Volatile
     private var activePackage: String? = null
 
+    @Volatile
+    private var screenJob: Job? = null
+
+    @Volatile
+    private var draftJob: Job? = null
+
     fun clearScreenContextIfDifferentPackage(pkg: String) {
         if (activePackage != pkg) {
             activePackage = pkg
+            screenJob?.cancel()
+            draftJob?.cancel()
             // Keep ONLY fresh cues belonging to this exact package (never leak across apps)
             _nudges.value = _nudges.value.filter { it.sourcePackage == pkg && !isExpired(it) }
         } else {
@@ -117,9 +131,10 @@ object NudgeRepository {
     ) {
         if (sourcePackage in NudgeSettings.HARD_BLOCKED_PACKAGES) return
         val cfg = _settings.value
+        if (!cfg.showNudgeStrip) return
         _lastContextPreview.value = "${source.name} · ${text.take(90)}"
 
-        scope.launch {
+        val job = scope.launch {
             val fresh = HybridInferenceRouter.analyze(
                 context = appContext,
                 text = text,
@@ -131,6 +146,10 @@ object NudgeRepository {
             _telemetry.value = OnDeviceNudgeModel.telemetry()
 
             if (source == NudgeSource.SCREEN_CONTEXT || source == NudgeSource.DRAFT) {
+                val currentPkg = activePackage
+                if (currentPkg != null && currentPkg != sourcePackage && source != NudgeSource.SCREEN_CONTEXT) {
+                    return@launch
+                }
                 activePackage = sourcePackage
                 // Grounded live screen context replaces stale screen/draft cues immediately
                 val recentNotifs = _nudges.value.filter {
@@ -154,6 +173,18 @@ object NudgeRepository {
                 .sortedByDescending { it.timestampMs }
                 .take(6)
             _nudges.value = merged
+        }
+
+        when (source) {
+            NudgeSource.SCREEN_CONTEXT -> {
+                screenJob?.cancel()
+                screenJob = job
+            }
+            NudgeSource.DRAFT -> {
+                draftJob?.cancel()
+                draftJob = job
+            }
+            else -> Unit
         }
     }
 

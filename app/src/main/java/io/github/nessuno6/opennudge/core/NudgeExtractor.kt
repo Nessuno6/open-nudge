@@ -172,20 +172,16 @@ object NudgeExtractor {
             }
         }
 
-        // 4. Local Timer / Reminder
+        // 4. Local Timer / Reminder (strictly gated on explicit timer/reminder phrasing)
         val timerScore = neuralHit(IntentClass.SET_TIMER_OR_REMINDER)
-        if (timerScore != null || lower.contains("timer")) {
-            LocalProactiveCueEngine.extractTimerCue(clean, source, sourcePackage)?.let {
-                nudges += it.copy(confidence = timerScore)
-            }
+        LocalProactiveCueEngine.extractTimerCue(clean, source, sourcePackage)?.let {
+            nudges += it.copy(confidence = timerScore)
         }
 
-        // 5. Local Math / Bill Split / Currency
+        // 5. Local Math / Bill Split / Currency (strictly gated on explicit '=', 'divided by/split', or currency conversion)
         val mathScore = neuralHit(IntentClass.FINANCE_OR_MATH)
-        if (mathScore != null || clean.contains('/') || clean.contains('÷')) {
-            LocalProactiveCueEngine.evaluateMathOrCurrency(clean, source, sourcePackage)?.let {
-                nudges += it.copy(confidence = mathScore)
-            }
+        LocalProactiveCueEngine.evaluateMathOrCurrency(clean, source, sourcePackage)?.let {
+            nudges += it.copy(confidence = mathScore)
         }
 
         // 6. Address / Maps detection (strictly grounded: never invent a place without a real match)
@@ -377,11 +373,6 @@ object NudgeExtractor {
     private fun buildDetail(base: String, confidence: Float?): String {
         if (confidence == null) return base
         return "$base · Nano-Net ${(confidence * 100).toInt()}%"
-    }
-
-    private fun extractFallbackPlace(clean: String): String? {
-        val m = Regex("""\b(?:at|@|da|in|to|for)\s+([A-ZÀ-ÿ][A-Za-zÀ-ÿ0-9\s]{2,24})""").find(clean)
-        return m?.groupValues?.getOrNull(1)?.trim()?.trimEnd('?', '.', '!', ',')
     }
 
     private fun parseTime(text: String): Pair<Int, Int>? {

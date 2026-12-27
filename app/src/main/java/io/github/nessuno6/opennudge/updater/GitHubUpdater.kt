@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -100,31 +102,35 @@ object GitHubUpdater {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "OpenNudge/${BuildConfig.VERSION_NAME}")
             }
-            val code = conn.responseCode
-            if (code == 404) {
-                return@runCatching UpdateInfo(
-                    latestVersion = BuildConfig.VERSION_NAME,
-                    currentVersion = BuildConfig.VERSION_NAME,
-                    releaseNotes = "No GitHub releases published yet.",
-                    apkDownloadUrl = null,
-                    htmlUrl = "https://github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}/releases",
-                    hasUpdate = false,
+            try {
+                val code = conn.responseCode
+                if (code == 404) {
+                    return@runCatching UpdateInfo(
+                        latestVersion = BuildConfig.VERSION_NAME,
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        releaseNotes = "No GitHub releases published yet.",
+                        apkDownloadUrl = null,
+                        htmlUrl = "https://github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}/releases",
+                        hasUpdate = false,
+                    )
+                }
+                if (code !in 200..299) throw IllegalStateException("GitHub API HTTP $code")
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val release = json.decodeFromString<GitHubRelease>(body)
+                val latest = release.tagName.trimStart('v', 'V')
+                val current = BuildConfig.VERSION_NAME
+                val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                UpdateInfo(
+                    latestVersion = latest.ifBlank { current },
+                    currentVersion = current,
+                    releaseNotes = release.body.ifBlank { "Bug fixes and improvements." },
+                    apkDownloadUrl = apkAsset?.downloadUrl,
+                    htmlUrl = release.htmlUrl,
+                    hasUpdate = isNewerVersion(latest, current),
                 )
+            } finally {
+                conn.disconnect()
             }
-            if (code !in 200..299) throw IllegalStateException("GitHub API HTTP $code")
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val release = json.decodeFromString<GitHubRelease>(body)
-            val latest = release.tagName.trimStart('v', 'V')
-            val current = BuildConfig.VERSION_NAME
-            val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-            UpdateInfo(
-                latestVersion = latest.ifBlank { current },
-                currentVersion = current,
-                releaseNotes = release.body.ifBlank { "Bug fixes and improvements." },
-                apkDownloadUrl = apkAsset?.downloadUrl,
-                htmlUrl = release.htmlUrl,
-                hasUpdate = isNewerVersion(latest, current),
-            )
         }
     }
 
@@ -134,25 +140,51 @@ object GitHubUpdater {
         onProgress: (Float) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(permIntent)
+                throw IllegalStateException("Allow 'Install unknown apps' for OpenNudge, then tap Install again.")
+            }
+
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val tmpFile = File(dir, "open-nudge-update.apk.tmp")
             val apkFile = File(dir, "open-nudge-update.apk")
             val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", "OpenNudge/${BuildConfig.VERSION_NAME}")
             }
-            val total = conn.contentLengthLong
-            conn.inputStream.use { input ->
-                FileOutputStream(apkFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var read: Int
-                    while (input.read(buf).also { read = it } != -1) {
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) throw IllegalStateException("Download failed (HTTP $code)")
+                val total = conn.contentLengthLong
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var downloaded = 0L
+                        var read: Int
+                        while (input.read(buf).also { read = it } != -1) {
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
+                        output.flush()
                     }
                 }
+                if (apkFile.exists()) apkFile.delete()
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.copyTo(apkFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
+            } finally {
+                conn.disconnect()
             }
             val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
             val installIntent = Intent(Intent.ACTION_VIEW).apply {

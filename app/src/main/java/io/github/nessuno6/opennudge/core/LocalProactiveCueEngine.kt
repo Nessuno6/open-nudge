@@ -42,8 +42,11 @@ object LocalProactiveCueEngine {
     private val bookingCodeRegex = Regex("""(?i)\b(?:booking|pnr|confirmation|codice|prenotazione|ref)\s*[:#]?\s*([A-Z0-9]{5,10})\b""")
     private val trackingRegex = Regex("""(?i)\b(?:tracking|spedizione|pacco)\s*[:#]?\s*([A-Z0-9]{8,22})\b""")
 
+    private val timerTriggerRegex = Regex(
+        """(?i)\b(?:timer|remind|reminder|ricorda\w*|sveglia|alarm|avvisa\w*|set\s+a|imposta\w*)\b""",
+    )
     private val timerRegex = Regex(
-        """(?i)\b(?:in|for|tra|fra|di|timer)\s+(\d{1,3})\s*(?:min(?:ute)?s?|minuti|m)\b""",
+        """(?i)\b(?:in|for|tra|fra|di|da|timer)\s+(\d{1,3})\s*(?:min(?:ute)?s?|minuti|m)\b""",
     )
     private val splitBillRegex = Regex(
         """(?i)(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euro|usd|\$|gbp)?\s*(?:÷|divided\s+by|diviso|split\s+(?:by|between|in))\s*(\d{1,2})\b""",
@@ -95,17 +98,7 @@ object LocalProactiveCueEngine {
         if (context == null ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED
         ) {
-            val reply = if (isItalian) "Controllo il calendario e ti dico!" else "Let me check my calendar!"
-            return NudgeItem(
-                id = "cal_check_$timeLabel",
-                kind = NudgeKind.CALENDAR_AVAILABILITY,
-                label = "Check $timeLabel",
-                detail = "Grant Calendar access in OpenNudge for live conflict checks",
-                source = source,
-                sourcePackage = sourcePackage,
-                insertText = reply,
-                sourceEngine = "Local · Calendar",
-            )
+            return null
         }
 
         val endMillis = startMillis + 60 * 60 * 1000L
@@ -178,15 +171,7 @@ object LocalProactiveCueEngine {
         if (context == null ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
         ) {
-            return NudgeItem(
-                id = "contact_perm_${name.lowercase(Locale.ROOT)}",
-                kind = NudgeKind.CONTACT_INFO,
-                label = "Find $name",
-                detail = "Grant Contacts permission in OpenNudge for instant lookup",
-                source = source,
-                sourcePackage = sourcePackage,
-                sourceEngine = "Local · Contacts",
-            )
+            return null
         }
 
         val found: Pair<String, String>? = runCatching {
@@ -424,12 +409,13 @@ object LocalProactiveCueEngine {
         return null
     }
 
-    /** Extracts a timer / reminder duration in minutes from natural EN/IT text. */
+    /** Extracts a timer / reminder duration in minutes ONLY when explicitly requested as a timer/reminder. */
     fun extractTimerCue(
         text: String,
         source: NudgeSource,
         sourcePackage: String,
     ): NudgeItem? {
+        if (!timerTriggerRegex.containsMatchIn(text)) return null
         val m = timerRegex.find(text) ?: return null
         val mins = m.groupValues[1].toIntOrNull()?.takeIf { it in 1..240 } ?: return null
         return NudgeItem(

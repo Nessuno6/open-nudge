@@ -9,7 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -21,8 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -128,19 +125,19 @@ fun NudgeStripOverlay(
     clipTextAllowedForField: Boolean = true,
     clipImageMimeTypesForField: List<String> = emptyList(),
     isFieldEmptyForClip: Boolean = true,
+    drawerResetTick: Int = 0,
     onPickSuggestion: (SuggestedWordInfo) -> Unit = {},
     onSelectKeyboardMode: (String) -> Unit = {},
     onCommitText: (String) -> Unit,
     onReplaceActiveText: (String) -> Unit,
     onReadActiveText: () -> String,
     onBackspace: () -> Unit,
-    onOpenEmoji: () -> Unit,
     onDrawerExpandedChange: (Boolean) -> Unit,
-    onPasteClipboard: (ClipboardEntry) -> Boolean,
+    onPasteClipboard: suspend (ClipboardEntry) -> Boolean,
     onRunWritingAssist: suspend (WritingAssistClient.Mode, String, String, String) -> WritingAssistClient.Response,
     onExecuteNudge: (NudgeItem) -> Unit,
     onLoadPhotos: suspend (String?) -> List<KeyboardPhoto>,
-    onAttachPhoto: (KeyboardPhoto) -> Boolean,
+    onAttachPhoto: suspend (KeyboardPhoto) -> Boolean,
     onAskJarvis: () -> Unit,
     onOpenKeyboardSettings: () -> Unit,
     onOpenHeliBoardSettings: () -> Unit,
@@ -155,6 +152,22 @@ fun NudgeStripOverlay(
     val recentEmojis by EmojiCatalog.recents.collectAsState()
 
     LaunchedEffect(Unit) { EmojiCatalog.init(context) }
+
+    var activeDrawer by remember { mutableStateOf(ActiveDrawer.NONE) }
+
+    LaunchedEffect(settings.showNudgeStrip) {
+        if (!settings.showNudgeStrip && activeDrawer != ActiveDrawer.NONE) {
+            activeDrawer = ActiveDrawer.NONE
+            onDrawerExpandedChange(false)
+        }
+    }
+
+    LaunchedEffect(drawerResetTick) {
+        if (drawerResetTick > 0 && activeDrawer != ActiveDrawer.NONE) {
+            activeDrawer = ActiveDrawer.NONE
+            onDrawerExpandedChange(false)
+        }
+    }
 
     if (!settings.showNudgeStrip) return
 
@@ -191,7 +204,6 @@ fun NudgeStripOverlay(
         }
     }
 
-    var activeDrawer by remember { mutableStateOf(ActiveDrawer.NONE) }
     var forceIconToolbar by remember { mutableStateOf(false) }
 
     // Clipboard Samsung multi-select state (sk_live_clip_pin / sk_live_clip_del)
@@ -205,6 +217,7 @@ fun NudgeStripOverlay(
     // Photos drawer state
     var activePhotoQuery by remember { mutableStateOf<String?>(null) }
     var photos by remember { mutableStateOf<List<KeyboardPhoto>>(emptyList()) }
+    var isLoadingPhotos by remember { mutableStateOf(false) }
     var trayBanner by remember { mutableStateOf<String?>(null) }
 
     // Writing Assist state
@@ -268,7 +281,10 @@ fun NudgeStripOverlay(
 
     LaunchedEffect(activeDrawer, activePhotoQuery) {
         if (activeDrawer == ActiveDrawer.PHOTOS) {
+            isLoadingPhotos = true
+            trayBanner = null
             photos = onLoadPhotos(activePhotoQuery)
+            isLoadingPhotos = false
             trayBanner = if (photos.isEmpty()) "Grant Photos or System Intelligence access in OpenNudge" else null
         }
     }
@@ -502,18 +518,21 @@ fun NudgeStripOverlay(
                             label = "☺",
                             selected = emojiSubTab == EmojiSubTab.EMOJI,
                             circleBg = toolbarCircleBg,
+                            activeColor = activeBlue,
                             onClick = { emojiSubTab = EmojiSubTab.EMOJI },
                         )
                         SamsungEmojiTabCircle(
                             label = ":-)",
                             selected = emojiSubTab == EmojiSubTab.KAOMOJI,
                             circleBg = toolbarCircleBg,
+                            activeColor = activeBlue,
                             onClick = { emojiSubTab = EmojiSubTab.KAOMOJI },
                         )
                         SamsungEmojiTabCircle(
                             label = "★",
                             selected = emojiSubTab == EmojiSubTab.SYMBOLS,
                             circleBg = toolbarCircleBg,
+                            activeColor = activeBlue,
                             onClick = { emojiSubTab = EmojiSubTab.SYMBOLS },
                         )
                     }
@@ -584,20 +603,16 @@ fun NudgeStripOverlay(
                 }
                 val showPredictions = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
                     suggestedWords.isNotEmpty()
-                // Exact Samsung Honeyboard SmartCandidate visibility check (Lmq/d;.b() + Loq/a;.a()):
+                // Exact Samsung Honeyboard SmartCandidate visibility check:
                 // - Field must be empty (cursor at 0, nothing after cursor) and allowed (not password / disableSmartCandidate)
-                // - Image clip ONLY shown when active EditorInfo's contentMimeTypes accepts image/* or its MIME type!
+                // - Image clip ONLY shown when active EditorInfo's contentMimeTypes accepts image/* or a compatible subtype
                 val eligibleClip = clipSuggestion?.takeIf { entry ->
-                    if (!clipTextAllowedForField || !isFieldEmptyForClip) return@takeIf false
-                    if (entry.imageUri != null) {
-                        clipImageMimeTypesForField.any { m ->
-                            m.equals("*/*", ignoreCase = true) ||
-                                m.equals("image/*", ignoreCase = true) ||
-                                m.equals(entry.mimeType, ignoreCase = true)
-                        }
-                    } else {
-                        entry.text.isNotBlank()
-                    }
+                    SharedClipboardManager.isPastePillEligible(
+                        entry = entry,
+                        clipTextAllowedForField = clipTextAllowedForField,
+                        isFieldEmptyForClip = isFieldEmptyForClip,
+                        acceptedMimeTypes = clipImageMimeTypesForField,
+                    )
                 }
                 val showPasteCentered = activeDrawer == ActiveDrawer.NONE && !forceIconToolbar &&
                     !showPredictions && visibleNudges.isEmpty() && eligibleClip != null
@@ -683,7 +698,7 @@ fun NudgeStripOverlay(
                                     forceIconToolbar = true
                                 },
                             )
-                            val sug = eligibleClip!!
+                            val sug = eligibleClip
                             SamsungCenteredPastePill(
                                 entry = sug,
                                 fillBrush = aiFillBrush,
@@ -692,8 +707,8 @@ fun NudgeStripOverlay(
                                 textColor = iconTint,
                                 modifier = Modifier.align(Alignment.Center),
                                 onClick = {
-                                    onPasteClipboard(sug)
                                     SharedClipboardManager.dismissSuggestion()
+                                    scope.launch { onPasteClipboard(sug) }
                                 },
                             )
                         }
@@ -768,17 +783,30 @@ fun NudgeStripOverlay(
                                     tint = iconTint,
                                     onClick = { setDrawer(ActiveDrawer.WRITING_ASSIST) },
                                 )
-                                SamsungCircleToolbarButton(
-                                    // ONEUI-FALLBACK: translate
-                                    iconRes = R.drawable.nudge_ic_translate_outlined,
-                                    contentDescription = "Jarvis",
-                                    circleBg = toolbarCircleBg,
-                                    tint = iconTint,
-                                    onClick = {
-                                        setDrawer(ActiveDrawer.NONE)
-                                        onAskJarvis()
-                                    },
-                                )
+                                if (hasJarvisInstalled) {
+                                    SamsungCircleToolbarButton(
+                                        // ONEUI-FALLBACK: translate
+                                        iconRes = R.drawable.nudge_ic_translate_outlined,
+                                        contentDescription = "Jarvis",
+                                        circleBg = toolbarCircleBg,
+                                        tint = iconTint,
+                                        onClick = {
+                                            setDrawer(ActiveDrawer.NONE)
+                                            onAskJarvis()
+                                        },
+                                    )
+                                } else {
+                                    SamsungCircleToolbarButton(
+                                        iconRes = R.drawable.oui_ic_screen_capture,
+                                        contentDescription = "Photos",
+                                        circleBg = toolbarCircleBg,
+                                        tint = iconTint,
+                                        onClick = {
+                                            activePhotoQuery = null
+                                            setDrawer(ActiveDrawer.PHOTOS)
+                                        },
+                                    )
+                                }
                                 SamsungCircleToolbarButton(
                                     // ONEUI-FALLBACK: content_paste
                                     iconRes = R.drawable.nudge_ic_clipboard,
@@ -1063,7 +1091,7 @@ fun NudgeStripOverlay(
                                     ) {
                                         Text(
                                             text = if (isRunningAssist) {
-                                                "Running on Gemini Nano (AICore)..."
+                                                "Generating with Writing assist..."
                                             } else {
                                                 assistResult?.engine ?: (activeMode?.label ?: "Writing assist")
                                             },
@@ -1116,6 +1144,34 @@ fun NudgeStripOverlay(
                                                 }
                                             } else {
                                                 Text(res.error, style = OneUi.type.body, color = c.onSurfaceVariant)
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .height(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(c.surfaceContainer)
+                                                            .recoilClickable(RecoilKind.Button, CircleShape) {
+                                                                val m = activeMode ?: return@recoilClickable
+                                                                triggerAssist(
+                                                                    mode = m,
+                                                                    tone = selectedTone,
+                                                                    length = selectedLength,
+                                                                    overrideInput = if (m == WritingAssistClient.Mode.COMPOSER) {
+                                                                        composerTopic.ifBlank { onReadActiveText() }
+                                                                    } else {
+                                                                        null
+                                                                    },
+                                                                )
+                                                            }
+                                                            .padding(horizontal = 14.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text("Retry", style = OneUi.type.chip, color = c.onSurface)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1171,8 +1227,10 @@ fun NudgeStripOverlay(
                                                                     selectedClipIds + entry.id
                                                                 }
                                                             } else {
-                                                                onPasteClipboard(entry)
-                                                                setDrawer(ActiveDrawer.NONE)
+                                                                scope.launch {
+                                                                    val ok = onPasteClipboard(entry)
+                                                                    if (ok) setDrawer(ActiveDrawer.NONE)
+                                                                }
                                                             }
                                                         },
                                                     )
@@ -1472,46 +1530,83 @@ fun NudgeStripOverlay(
                         }
 
                         ActiveDrawer.PHOTOS -> {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(c.surface)
-                                    .padding(12.dp),
+                                    .background(c.surface),
                             ) {
-                                if (trayBanner != null) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Text(trayBanner!!, style = OneUi.type.body, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
+                                when {
+                                    isLoadingPhotos -> {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Text("Loading photos...", style = OneUi.type.body, color = c.onSurfaceVariant)
+                                        }
                                     }
-                                } else {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(photos, key = { it.uri.toString() }) { photo ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(96.dp)
-                                                    .clip(RoundedCornerShape(16.dp))
-                                                    .background(clipCardBg)
-                                                    .recoilClickable(RecoilKind.Card, RoundedCornerShape(16.dp)) {
-                                                        val ok = onAttachPhoto(photo)
-                                                        if (ok) setDrawer(ActiveDrawer.NONE)
-                                                        else trayBanner = "This field does not accept image attachments"
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                if (photo.thumbnail != null) {
-                                                    Image(
-                                                        bitmap = photo.thumbnail.asImageBitmap(),
-                                                        contentDescription = photo.displayName,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.matchParentSize(),
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = photo.displayName.take(8),
-                                                        style = OneUi.type.caption,
-                                                        color = c.onSurfaceVariant,
-                                                    )
+                                    trayBanner != null && photos.isEmpty() -> {
+                                        Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                                            Text(trayBanner!!, style = OneUi.type.body, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
+                                        }
+                                    }
+                                    else -> {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            if (trayBanner != null) {
+                                                Text(
+                                                    text = trayBanner!!,
+                                                    style = OneUi.type.caption,
+                                                    color = c.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            photos.chunked(3).forEach { rowPhotos ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    rowPhotos.forEach { photo ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .aspectRatio(1f)
+                                                                .clip(RoundedCornerShape(16.dp))
+                                                                .background(clipCardBg)
+                                                                .recoilClickable(RecoilKind.Card, RoundedCornerShape(16.dp)) {
+                                                                    scope.launch {
+                                                                        val ok = onAttachPhoto(photo)
+                                                                        if (ok) setDrawer(ActiveDrawer.NONE)
+                                                                        else trayBanner = "This field does not accept image attachments"
+                                                                    }
+                                                                },
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            if (photo.thumbnail != null) {
+                                                                Image(
+                                                                    bitmap = photo.thumbnail.asImageBitmap(),
+                                                                    contentDescription = photo.displayName,
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                )
+                                                            } else {
+                                                                Text(
+                                                                    text = photo.displayName.take(10),
+                                                                    style = OneUi.type.caption,
+                                                                    color = c.onSurfaceVariant,
+                                                                    textAlign = TextAlign.Center,
+                                                                    modifier = Modifier.padding(6.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    repeat(3 - rowPhotos.size) {
+                                                        Spacer(Modifier.weight(1f))
+                                                    }
                                                 }
                                             }
+                                            Spacer(Modifier.height(12.dp))
                                         }
                                     }
                                 }
@@ -1548,6 +1643,7 @@ private fun FloatingBackspacePill(
             .shadow(elevation = if (isDark) 0.dp else 4.dp, shape = CircleShape)
             .clip(CircleShape)
             .background(if (isDark) SamsungToolbarCircleDark else c.surface)
+            .then(if (isDark) Modifier.border(0.75.dp, c.glassRim, CircleShape) else Modifier)
             .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1606,6 +1702,7 @@ private fun SamsungEmojiTabCircle(
     label: String,
     selected: Boolean,
     circleBg: Color,
+    activeColor: Color,
     onClick: () -> Unit,
 ) {
     Box(
@@ -1625,7 +1722,7 @@ private fun SamsungEmojiTabCircle(
             text = label,
             fontSize = if (label.length > 1) 12.sp else 17.sp,
             fontWeight = FontWeight.Medium,
-            color = if (selected) SamsungBlueText else OneUi.colors.onSurface,
+            color = if (selected) activeColor else OneUi.colors.onSurface,
         )
     }
 }

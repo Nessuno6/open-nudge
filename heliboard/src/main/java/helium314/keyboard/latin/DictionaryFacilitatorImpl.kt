@@ -120,6 +120,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
                 && apps == dictGroup.hasDict(Dictionary.TYPE_APPS)
                 && personalization == dictGroup.hasDict(Dictionary.TYPE_USER_HISTORY)
                 && locales.size == dictionaryGroups.size
+                && locales.firstOrNull() == dictGroup.locale
                 && locales.none { findDictionaryGroupWithLocale(dictionaryGroups, it) == null }
     }
 
@@ -436,19 +437,27 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         if (dictionaryGroups.size == 1 || word.contains(Constants.WORD_SEPARATOR))
             return
 
-        // if suggestion was auto-capitalized, check against both the suggestion and the de-capitalized suggestion
+        // Prefer main dictionaries first so cross-contaminated UserHistory cannot blur IT vs EN language lock
         val decapitalizedSuggestion = if (wasAutoCapitalized) word.decapitalize(currentLocale) else word
-        val matches = dictionaryGroups.map { group ->
-            isValidWord(word, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group) ||
-                (wasAutoCapitalized && isValidWord(decapitalizedSuggestion, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group))
+        val mainMatches = dictionaryGroups.map { group ->
+            isValidWord(word, MAIN_DICTIONARY_ONLY, group) ||
+                (wasAutoCapitalized && isValidWord(decapitalizedSuggestion, MAIN_DICTIONARY_ONLY, group))
+        }
+        val matches = if (mainMatches.count { it } == 1) {
+            mainMatches
+        } else {
+            dictionaryGroups.map { group ->
+                isValidWord(word, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group) ||
+                    (wasAutoCapitalized && isValidWord(decapitalizedSuggestion, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group))
+            }
         }
         val matchCount = matches.count { it }
         if (matchCount == 1) {
             // Unambiguous single-language word (e.g. "ciao" -> IT, "hello" -> EN): immediately lock
-            // running confidence so subsequent next-word predictions stay in the active sentence language.
+            // running confidence (capped at MAX_CONFIDENCE + 1 so switching languages remains responsive).
             dictionaryGroups.forEachIndexed { idx, group ->
                 if (matches[idx]) {
-                    group.confidence = maxOf(group.confidence + 1, DictionaryGroup.MAX_CONFIDENCE + 1)
+                    group.confidence = DictionaryGroup.MAX_CONFIDENCE + 1
                 } else {
                     group.confidence = 0
                 }
@@ -473,20 +482,25 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     private fun resolveActiveLanguageGroupForNextWord(ngramContext: NgramContext): DictionaryGroup {
         if (dictionaryGroups.size == 1) return dictionaryGroups.first()
 
+        val prevWords = ArrayList<String>(3)
         for (n in 1..3) {
             if (ngramContext.isNthPrevWordBeginningOfSentence(n)) break
             val raw = ngramContext.getNthPrevWord(n)?.toString()?.trim().orEmpty()
-            if (raw.isEmpty()) continue
-            val lower = raw.lowercase(Locale.ROOT)
-            val matching = dictionaryGroups.filter { group ->
-                isValidWord(raw, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group) ||
-                    (lower != raw && isValidWord(lower, DictionaryFacilitator.ALL_DICTIONARY_TYPES, group))
-            }
-            if (matching.size == 1) {
-                return matching.first()
-            }
+            if (raw.isNotEmpty()) prevWords.add(raw)
         }
-        return currentlyPreferredDictionaryGroup
+        val preferredIdx = dictionaryGroups.indexOf(currentlyPreferredDictionaryGroup).coerceAtLeast(0)
+        val chosenIdx = resolveActiveLanguageIndex(
+            prevWords = prevWords,
+            groupCount = dictionaryGroups.size,
+            fallbackGroupIndex = preferredIdx,
+            isInMainDict = { groupIdx, candidate ->
+                isValidWord(candidate, MAIN_DICTIONARY_ONLY, dictionaryGroups[groupIdx])
+            },
+            isInAnyDict = { groupIdx, candidate ->
+                isValidWord(candidate, DictionaryFacilitator.ALL_DICTIONARY_TYPES, dictionaryGroups[groupIdx])
+            },
+        )
+        return dictionaryGroups[chosenIdx]
     }
 
     /** the dictionaryGroup with most confidence, first group when tied  */
@@ -668,6 +682,43 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
 
     companion object {
         private val TAG = DictionaryFacilitatorImpl::class.java.simpleName
+        private val MAIN_DICTIONARY_ONLY = arrayOf(Dictionary.TYPE_MAIN)
+
+        /**
+         * Pure language-locking resolver for next-word prediction (unit-testable).
+         * Checks main dictionaries first so cross-contaminated user history never breaks IT vs EN locking.
+         */
+        @JvmStatic
+        fun resolveActiveLanguageIndex(
+            prevWords: List<String>,
+            groupCount: Int,
+            fallbackGroupIndex: Int,
+            isInMainDict: (groupIndex: Int, word: String) -> Boolean,
+            isInAnyDict: (groupIndex: Int, word: String) -> Boolean,
+        ): Int {
+            if (groupCount <= 1) return 0
+            val safeFallback = fallbackGroupIndex.coerceIn(0, groupCount - 1)
+            for (raw in prevWords) {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) continue
+                val lower = trimmed.lowercase(Locale.ROOT)
+                val mainMatches = (0 until groupCount).filter { idx ->
+                    isInMainDict(idx, trimmed) || (lower != trimmed && isInMainDict(idx, lower))
+                }
+                if (mainMatches.size == 1) {
+                    return mainMatches.first()
+                }
+                if (mainMatches.isEmpty()) {
+                    val anyMatches = (0 until groupCount).filter { idx ->
+                        isInAnyDict(idx, trimmed) || (lower != trimmed && isInAnyDict(idx, lower))
+                    }
+                    if (anyMatches.size == 1) {
+                        return anyMatches.first()
+                    }
+                }
+            }
+            return safeFallback
+        }
 
         // HACK: This threshold is being used when adding a capitalized entry in the User History dictionary.
         private const val CAPITALIZED_FORM_MAX_PROBABILITY_FOR_INSERT = 140

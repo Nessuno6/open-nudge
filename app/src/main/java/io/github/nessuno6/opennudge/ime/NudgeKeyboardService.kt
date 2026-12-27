@@ -1,9 +1,12 @@
 package io.github.nessuno6.opennudge.ime
 
+import android.content.ClipData
 import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -15,6 +18,8 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -32,12 +37,14 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import helium314.keyboard.event.Event
+import helium314.keyboard.keyboard.KeyboardTheme
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.LatinIME
 import helium314.keyboard.latin.SuggestedWords
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.settings.Settings as HeliSettings
+import helium314.keyboard.latin.utils.prefs as heliPrefs
 import io.github.nessuno6.opennudge.MainActivity
 import io.github.nessuno6.opennudge.core.ClipboardEntry
 import io.github.nessuno6.opennudge.core.NudgeActionExecutor
@@ -49,8 +56,14 @@ import io.github.nessuno6.opennudge.core.NudgeSource
 import io.github.nessuno6.opennudge.core.SharedClipboardManager
 import io.github.nessuno6.opennudge.core.WritingAssistClient
 import io.github.nessuno6.opennudge.ui.oneui.OneUiTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class KeyboardPhoto(
     val uri: Uri,
@@ -68,6 +81,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry
@@ -76,6 +90,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private var currentEditorInfo: EditorInfo? = null
     private var nudgeHeaderView: ComposeView? = null
     private var keyboardWrapperView: View? = null
+    private var wrapperLayoutListener: View.OnLayoutChangeListener? = null
     private var isDrawerExpanded: Boolean = false
     private var cachedKeyboardHeightPx: Int = 0
     private var cachedCollapsedHeaderPx: Int = 0
@@ -88,6 +103,8 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     private val clipTextAllowedForField = mutableStateOf(true)
     private val clipImageMimeTypesForField = mutableStateOf<List<String>>(emptyList())
     private val isFieldEmptyForClip = mutableStateOf(true)
+    private val drawerResetTick = mutableIntStateOf(0)
+    private val isKeyboardDark = mutableStateOf(false)
 
     private fun safeLifecycleEvent(event: Lifecycle.Event) {
         if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
@@ -99,7 +116,46 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         safeLifecycleEvent(Lifecycle.Event.ON_CREATE)
         NudgeRepository.init(this)
         SharedClipboardManager.init(this)
+        refreshKeyboardDarkState()
         super.onCreate()
+    }
+
+    override fun onConfigurationChanged(conf: Configuration) {
+        super.onConfigurationChanged(conf)
+        refreshKeyboardDarkState()
+    }
+
+    private fun refreshKeyboardDarkState() {
+        val systemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val p = runCatching { heliPrefs() }.getOrNull()
+        val followDayNight = p?.getBoolean(HeliSettings.PREF_THEME_DAY_NIGHT, true) ?: true
+        val activeTheme = if (followDayNight) {
+            if (systemNight) {
+                p?.getString(HeliSettings.PREF_THEME_COLORS_NIGHT, KeyboardTheme.THEME_ONEUI_DARK)
+                    ?: KeyboardTheme.THEME_ONEUI_DARK
+            } else {
+                p?.getString(HeliSettings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT)
+                    ?: KeyboardTheme.THEME_ONEUI_LIGHT
+            }
+        } else {
+            p.getString(HeliSettings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT)
+                ?: KeyboardTheme.THEME_ONEUI_LIGHT
+        }
+        isKeyboardDark.value = when (activeTheme) {
+            KeyboardTheme.THEME_ONEUI_DARK,
+            KeyboardTheme.THEME_DARK,
+            KeyboardTheme.THEME_DARKER,
+            KeyboardTheme.THEME_BLACK,
+            KeyboardTheme.THEME_CHOCOLATE,
+            KeyboardTheme.THEME_CLOUDY,
+            KeyboardTheme.THEME_FOREST,
+            -> true
+            KeyboardTheme.THEME_ONEUI_LIGHT,
+            KeyboardTheme.THEME_LIGHT,
+            KeyboardTheme.THEME_HOLO_WHITE,
+            -> false
+            else -> systemNight
+        }
     }
 
     override fun onNudgeSuggestedWordsUpdated(suggestedWords: SuggestedWords) {
@@ -120,6 +176,12 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
             if (items.size >= 3) break
         }
         suggestedWordsState.value = items
+    }
+
+    override fun pickSuggestionManually(suggestionInfo: SuggestedWordInfo?) {
+        SharedClipboardManager.dismissSuggestion()
+        isFieldEmptyForClip.value = false
+        super.pickSuggestionManually(suggestionInfo)
     }
 
     /**
@@ -157,10 +219,10 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     /**
-     * Exact Samsung Honeyboard `smartCandidateVisibilityPolicy` (`Lmq/d;.a()`, `Lmq/d;.b()`, `LR6/c;.h()`):
+     * Exact Samsung Honeyboard `smartCandidateVisibilityPolicy`:
      * - Blocks clipboard suggestions in password fields or when `privateImeOptions` contains `disableSmartCandidate`.
      * - Captures `EditorInfoCompat.getContentMimeTypes(editorInfo)` so image/screenshot Paste pills NEVER
-     *   appear in text-only search boxes (like Samsung Finder) or URL bars that don't accept image MIME types.
+     *   appear in text-only search boxes or URL bars that don't accept image MIME types.
      */
     private fun updateClipboardFieldPolicy(editorInfo: EditorInfo?) {
         if (editorInfo == null) {
@@ -280,16 +342,26 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         val mainFrame = inputView.findViewById<LinearLayout>(
             helium314.keyboard.latin.R.id.main_keyboard_frame,
         ) ?: return
-        keyboardWrapperView = inputView.findViewById<View>(
+
+        val newWrapper = inputView.findViewById<View>(
             helium314.keyboard.latin.R.id.keyboard_view_wrapper,
-        )?.also { wrapper ->
-            wrapper.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
-                if (v.visibility == View.VISIBLE && !isDrawerExpanded) {
-                    updateCachedKeyboardHeight(bottom - top)
-                }
+        )
+        if (newWrapper !== keyboardWrapperView) {
+            wrapperLayoutListener?.let { oldListener ->
+                keyboardWrapperView?.removeOnLayoutChangeListener(oldListener)
             }
-            if (wrapper.height > 0 && !isDrawerExpanded) {
-                updateCachedKeyboardHeight(wrapper.height)
+            keyboardWrapperView = newWrapper
+            if (newWrapper != null) {
+                val listener = View.OnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
+                    if (v.visibility == View.VISIBLE && !isDrawerExpanded) {
+                        updateCachedKeyboardHeight(bottom - top)
+                    }
+                }
+                wrapperLayoutListener = listener
+                newWrapper.addOnLayoutChangeListener(listener)
+                if (newWrapper.height > 0 && !isDrawerExpanded) {
+                    updateCachedKeyboardHeight(newWrapper.height)
+                }
             }
         }
 
@@ -308,7 +380,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
             setViewTreeSavedStateRegistryOwner(this@NudgeKeyboardService)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                OneUiTheme {
+                OneUiTheme(darkTheme = isKeyboardDark.value) {
                     NudgeStripOverlay(
                         hasJarvisInstalled = isPackageInstalled(JARVIS_PACKAGE),
                         drawerBodyHeight = drawerBodyHeightDp.value,
@@ -320,22 +392,13 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                         clipTextAllowedForField = clipTextAllowedForField.value,
                         clipImageMimeTypesForField = clipImageMimeTypesForField.value,
                         isFieldEmptyForClip = isFieldEmptyForClip.value,
+                        drawerResetTick = drawerResetTick.intValue,
                         onPickSuggestion = { info -> pickSuggestionManually(info) },
                         onSelectKeyboardMode = { mode -> selectKeyboardMode(mode) },
                         onCommitText = { text -> currentInputConnection?.commitText(text, 1) },
                         onReplaceActiveText = { newText -> replaceActiveInputText(newText) },
                         onReadActiveText = { readActiveInputText() },
                         onBackspace = { currentInputConnection?.deleteSurroundingText(1, 0) },
-                        onOpenEmoji = {
-                            isDrawerExpanded = false
-                            keyboardWrapperView?.visibility = View.VISIBLE
-                            onCodeInput(
-                                KeyCode.EMOJI,
-                                Constants.NOT_A_COORDINATE,
-                                Constants.NOT_A_COORDINATE,
-                                false,
-                            )
-                        },
                         onDrawerExpandedChange = { expanded ->
                             if (expanded) {
                                 keyboardWrapperView?.height?.takeIf { it > 0 }?.let {
@@ -382,8 +445,16 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
-        currentEditorInfo = editorInfo
+        val prevPkg = activeEditorPackage.value
         val pkg = editorInfo?.packageName.orEmpty()
+        currentEditorInfo = editorInfo
+        refreshKeyboardDarkState()
+
+        if (!restarting || prevPkg != pkg) {
+            isDrawerExpanded = false
+            drawerResetTick.intValue += 1
+        }
+
         val eligible = isNudgeEligibleField(editorInfo)
         activeEditorPackage.value = pkg
         nudgesAllowedForField.value = eligible
@@ -418,14 +489,12 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        // Exact Samsung Honeyboard `Loq/a;.a()`: Paste suggestion only stays visible when field is empty
         val afterEmpty = currentInputConnection?.getTextAfterCursor(1, 0).isNullOrEmpty()
         isFieldEmptyForClip.value = (newSelStart == 0 && newSelEnd == 0 && afterEmpty)
     }
 
     override fun onEvent(event: Event) {
         super.onEvent(event)
-        // Exact Samsung Honeyboard `Lmq/a;` + `Llq/c;.a()`: typing any character dismisses the Paste suggestion
         if (event.codePoint >= 32 || event.codePoint == Constants.CODE_ENTER) {
             SharedClipboardManager.dismissSuggestion()
             isFieldEmptyForClip.value = false
@@ -444,6 +513,11 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        if (finishingInput && isDrawerExpanded) {
+            isDrawerExpanded = false
+            drawerResetTick.intValue += 1
+            keyboardWrapperView?.visibility = View.VISIBLE
+        }
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             safeLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         }
@@ -451,6 +525,10 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
+        wrapperLayoutListener?.let { keyboardWrapperView?.removeOnLayoutChangeListener(it) }
+        wrapperLayoutListener = null
+        keyboardWrapperView = null
         // Call super.onDestroy() FIRST because InputMethodService.onDestroy() triggers
         // finishViews() -> onFinishInputView(); destroying LifecycleRegistry before super
         // caused IllegalStateException on IME switch.
@@ -493,22 +571,26 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         ic.endBatchEdit()
     }
 
-    private fun pasteClipboardEntry(entry: ClipboardEntry): Boolean {
+    private suspend fun pasteClipboardEntry(entry: ClipboardEntry): Boolean {
+        val ownedFile = SharedClipboardManager.getOwnedImageFile(this, entry)
         val uriStr = entry.imageUri
-        if (!uriStr.isNullOrBlank()) {
-            val photo = KeyboardPhoto(
-                uri = Uri.parse(uriStr),
-                displayName = "clipboard.png",
-                mimeType = entry.mimeType,
-                thumbnail = SharedClipboardManager.thumbnailFor(entry.id),
+        if (ownedFile != null || !uriStr.isNullOrBlank()) {
+            val sourceUri = uriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val ext = ImeImageCommitHelper.extensionForMime(entry.mimeType)
+            val ok = commitImageWithOwnedFileProvider(
+                sourceUri = sourceUri,
+                sourceMime = entry.mimeType,
+                displayName = "clipboard.$ext",
+                ownedLocalFile = ownedFile,
             )
-            val ok = commitPhoto(photo)
             if (ok) SharedClipboardManager.dismissSuggestion()
             return ok
         }
         if (entry.text.isNotEmpty()) {
-            currentInputConnection?.commitText(entry.text, 1)
-            SharedClipboardManager.dismissSuggestion()
+            withContext(Dispatchers.Main.immediate) {
+                currentInputConnection?.commitText(entry.text, 1)
+                SharedClipboardManager.dismissSuggestion()
+            }
             return true
         }
         return false
@@ -549,26 +631,132 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
         if (intent != null) {
             requestHideSelf(0)
             runCatching { startActivity(intent) }
+        } else {
+            Toast.makeText(this, "Jarvis app is not installed", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun commitPhoto(photo: KeyboardPhoto): Boolean {
-        val ic = currentInputConnection ?: return false
-        val ei = currentEditorInfo ?: return false
-        val info = InputContentInfoCompat(
-            photo.uri,
-            ClipDescription(photo.displayName, arrayOf(photo.mimeType)),
-            null,
+    private suspend fun commitPhoto(photo: KeyboardPhoto): Boolean {
+        return commitImageWithOwnedFileProvider(
+            sourceUri = photo.uri,
+            sourceMime = photo.mimeType,
+            displayName = photo.displayName,
+            ownedLocalFile = null,
         )
-        return runCatching {
-            InputConnectionCompat.commitContent(
-                ic,
-                ei,
-                info,
-                InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION,
-                null,
-            )
+    }
+
+    /**
+     * Full Priority 0 image commit pipeline:
+     * 1. Off main thread (`Dispatchers.IO`): materialize/transcode into OpenNudge's own `FileProvider`
+     *    (`filesDir/clip_images/` or `cacheDir/shared_photos/`), negotiating against `EditorInfoCompat.getContentMimeTypes`.
+     * 2. On main thread: `grantUriPermission(editorInfo.packageName, shareUri, FLAG_GRANT_READ_URI_PERMISSION)`
+     *    and call `InputConnectionCompat.commitContent(...)`.
+     * 3. If `commitContent` returns false (or editor exposes empty `contentMimeTypes`), fall back cleanly to
+     *    setting `ClipData.newUri(...)` with capture suppressed + `performContextMenuAction(android.R.id.paste)`
+     *    + restoring previous clip after 500 ms.
+     * 4. If the target app still rejects images, show a brief Toast instead of failing silently.
+     */
+    private suspend fun commitImageWithOwnedFileProvider(
+        sourceUri: Uri?,
+        sourceMime: String,
+        displayName: String,
+        ownedLocalFile: File?,
+    ): Boolean {
+        val ei = currentEditorInfo ?: return false
+        val acceptedMimeTypes = EditorInfoCompat.getContentMimeTypes(ei).toList()
+        val prepared = ImeImageCommitHelper.materializeForCommit(
+            context = this,
+            sourceUri = sourceUri,
+            sourceMime = sourceMime,
+            displayName = displayName,
+            ownedLocalFile = ownedLocalFile,
+            acceptedMimeTypes = acceptedMimeTypes,
+        )
+
+        return withContext(Dispatchers.Main.immediate) {
+            val ic = currentInputConnection
+            val activeEi = currentEditorInfo
+            if (prepared == null || ic == null || activeEi == null) {
+                Toast.makeText(
+                    this@NudgeKeyboardService,
+                    "Unable to read image file",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                return@withContext false
+            }
+
+            val targetPkg = activeEi.packageName.orEmpty()
+            if (targetPkg.isNotBlank()) {
+                runCatching {
+                    grantUriPermission(targetPkg, prepared.shareUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+
+            if (prepared.useCommitContent) {
+                val info = InputContentInfoCompat(
+                    prepared.shareUri,
+                    ClipDescription(prepared.displayName, arrayOf(prepared.mimeType)),
+                    null,
+                )
+                val committed = runCatching {
+                    InputConnectionCompat.commitContent(
+                        ic,
+                        activeEi,
+                        info,
+                        InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION,
+                        null,
+                    )
+                }.getOrDefault(false)
+                if (committed) return@withContext true
+            }
+
+            // Fallback: paste via system clipboard without mutating clipboard history or re-popping the Paste pill
+            val pasted = fallbackPasteOwnedUri(ic, targetPkg, prepared)
+            if (!pasted) {
+                Toast.makeText(
+                    this@NudgeKeyboardService,
+                    "This app doesn't support pasting images here",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            pasted
+        }
+    }
+
+    private fun fallbackPasteOwnedUri(
+        ic: android.view.inputmethod.InputConnection,
+        targetPkg: String,
+        prepared: ImeImageCommitHelper.PreparedImage,
+    ): Boolean {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val previousClip = runCatching { cm.primaryClip }.getOrNull()
+        val tempClip = ClipData(
+            ClipDescription(prepared.displayName, arrayOf(prepared.mimeType)),
+            ClipData.Item(prepared.shareUri),
+        )
+        if (targetPkg.isNotBlank()) {
+            runCatching {
+                grantUriPermission(targetPkg, prepared.shareUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val pasted = runCatching {
+            SharedClipboardManager.runWithSuppressedCapture(holdMs = 800L) {
+                cm.setPrimaryClip(tempClip)
+                ic.performContextMenuAction(android.R.id.paste)
+            }
         }.getOrDefault(false)
+
+        if (previousClip != null) {
+            serviceScope.launch {
+                delay(500L)
+                runCatching {
+                    SharedClipboardManager.runWithSuppressedCapture(holdMs = 500L) {
+                        cm.setPrimaryClip(previousClip)
+                    }
+                }
+            }
+        }
+        return pasted
     }
 
     private suspend fun loadPhotosWithSiFallback(query: String?): List<KeyboardPhoto> = withContext(Dispatchers.IO) {
@@ -585,13 +773,13 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                     .appendQueryParameter("q", cleanQuery)
                     .appendQueryParameter("type", "PHOTO")
                     .appendQueryParameter("semantic", "true")
-                    .appendQueryParameter("limit", "10")
+                    .appendQueryParameter("limit", "12")
                     .build()
                 contentResolver.query(uri, null, null, null, null)?.use { c ->
                     val uriIdx = c.getColumnIndex("uri")
                     val titleIdx = c.getColumnIndex("title")
                     val mimeIdx = c.getColumnIndex("mime_type")
-                    while (c.moveToNext() && results.size < 10) {
+                    while (c.moveToNext() && results.size < 12) {
                         val rawUri = if (uriIdx >= 0) c.getString(uriIdx).orEmpty() else ""
                         if (rawUri.isBlank() || !seenUris.add(rawUri)) continue
                         val parsedUri = Uri.parse(rawUri)
@@ -604,7 +792,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
             }
         }
 
-        if (results.size < 10) {
+        if (results.size < 18) {
             val projection = arrayOf(
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
@@ -627,7 +815,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                     val qLower = cleanQuery.lowercase()
                     val fallback = mutableListOf<KeyboardPhoto>()
 
-                    while (cursor.moveToNext() && results.size < 12) {
+                    while (cursor.moveToNext() && results.size < 18) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: "photo.jpg"
                         val mime = cursor.getString(mimeCol) ?: "image/jpeg"
@@ -642,7 +830,7 @@ class NudgeKeyboardService : LatinIME(), LifecycleOwner, SavedStateRegistryOwner
                             seenUris.add(uri.toString())
                             val thumb = runCatching { contentResolver.loadThumbnail(uri, Size(180, 180), null) }.getOrNull()
                             results += KeyboardPhoto(uri, name, mime, thumb)
-                        } else if (fallback.size < 8) {
+                        } else if (fallback.size < 9) {
                             val thumb = runCatching { contentResolver.loadThumbnail(uri, Size(180, 180), null) }.getOrNull()
                             fallback += KeyboardPhoto(uri, name, mime, thumb)
                         }

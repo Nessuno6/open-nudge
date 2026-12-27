@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.Size
+import androidx.core.content.FileProvider
+import io.github.nessuno6.opennudge.ime.ImeImageCommitHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,11 +22,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -40,6 +43,7 @@ data class ClipboardEntry(
     val id: String,
     val text: String = "",
     val imageUri: String? = null,
+    val localImageFile: String? = null,
     val mimeType: String = "text/plain",
     val timestampMs: Long = System.currentTimeMillis(),
     val pinned: Boolean = false,
@@ -51,11 +55,13 @@ data class ClipboardEntry(
 /**
  * Privacy-first **Clipboard History + Samsung-style Paste Suggestion + Cross-Device Sync**.
  *
- * - Captures copied text and image URIs (with thumbnails) for instant 1-tap Paste suggestions.
- * - Automatically detects sensitive clips (`EXTRA_IS_SENSITIVE`, OTP codes, cards) and keeps
- *   them strictly local (never persisted, never synced across devices, auto-expired in 60s).
- * - Shares non-sensitive clips across paired OpenNudge devices on the local Wi-Fi network
- *   using AES-256-GCM encrypted UDP peer sync (zero cloud servers).
+ * - Immediately copies captured image bytes into private storage (`filesDir/clip_images/<id>.<ext>`)
+ *   while the temporary Android clipboard grant is active and serves them through OpenNudge's own
+ *   `FileProvider` (`${applicationId}.fileprovider`), cleaning up deleted/evicted files automatically.
+ * - Detects sensitive clips (`EXTRA_IS_SENSITIVE`, OTP codes, cards, IBANs, bearer tokens) and keeps
+ *   them strictly local & ephemeral (never persisted to SharedPreferences, never synced, auto-expired in 60s).
+ * - Integrates with Better Ecosystem Services (`IntelligenceSyncClient`) status and uses AES-256-GCM
+ *   encrypted LAN peer sync as clean local fallback when BES is unavailable.
  */
 object SharedClipboardManager {
 
@@ -64,16 +70,18 @@ object SharedClipboardManager {
     private const val KEY_SYNC_ENABLED = "clipboard_sync_enabled"
     private const val KEY_SYNC_ROOM = "clipboard_sync_room"
     private const val KEY_LAST_CLIP_SIG = "last_seen_clip_sig"
-    private const val MAX_ITEMS = 40
-    // Exact Samsung Honeyboard SmartCandidate TTL (0x1D4C0 = 120,000 ms in Llq/c;.b() / Lsq/a;)
-    private const val SUGGESTION_TTL_MS = 120_000L
-    private const val SENSITIVE_TTL_MS = 60_000L
+    internal const val MAX_ITEMS = 40
+    // Exact Samsung Honeyboard SmartCandidate TTL (0x1D4C0 = 120,000 ms)
+    internal const val SUGGESTION_TTL_MS = 120_000L
+    internal const val SENSITIVE_TTL_MS = 60_000L
     private const val SYNC_PORT = 49261
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val otpRegex = Regex("""^\s*\d{4,8}\s*$""")
     private val cardRegex = Regex("""\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b""")
+    private val ibanRegex = Regex("""(?i)^\s*[A-Z]{2}\d{2}[A-Z0-9]{11,26}\s*$""")
+    private val bearerRegex = Regex("""\bBearer\s+[A-Za-z0-9._-]{12,}\b""")
 
     private val _history = MutableStateFlow<List<ClipboardEntry>>(emptyList())
     val history: StateFlow<List<ClipboardEntry>> = _history.asStateFlow()
@@ -99,6 +107,8 @@ object SharedClipboardManager {
     @Volatile private var lastSeenClipSignature: String = ""
     @Volatile private var suggestionExpiryJob: Job? = null
     @Volatile private var listenerStarted = false
+    @Volatile private var suppressCaptureUntilMs: Long = 0L
+    @Volatile private var activeSyncSocket: DatagramSocket? = null
 
     @Serializable
     private data class SyncWirePacket(
@@ -128,9 +138,16 @@ object SharedClipboardManager {
             }
         }
 
-        // Attach live Android ClipboardManager listener (matches Samsung Lhq/c; event-driven model)
+        // Sweep orphaned clip_images / clip_thumbs files not referenced by persisted history
+        scope.launch {
+            sweepOrphanedFiles(ctx, _history.value)
+            refreshSyncStatusFromEcosystem(ctx)
+        }
+
+        // Attach live Android ClipboardManager listener
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.addPrimaryClipChangedListener {
+            if (isCaptureSuppressed()) return@addPrimaryClipChangedListener
             captureCurrentPrimaryClip(ctx, cm, broadcastToPeers = true, fromListener = true)
         }
         if (cm != null) {
@@ -138,13 +155,48 @@ object SharedClipboardManager {
             captureCurrentPrimaryClip(ctx, cm, broadcastToPeers = false, fromListener = false)
         }
 
-        startPeerSyncListener()
+        if (_syncEnabled.value) {
+            startPeerSyncListener()
+        }
     }
 
+    /**
+     * Runs [block] while temporarily suppressing `OnPrimaryClipChangedListener` capture,
+     * used for fallback image paste (`ClipData.newUri`) and peer-sync mirroring so internal
+     * writes never trigger self-echo or re-pop the Paste pill.
+     */
+    fun <T> runWithSuppressedCapture(holdMs: Long = 350L, block: () -> T): T {
+        suppressCaptureUntilMs = System.currentTimeMillis() + holdMs
+        return try {
+            block()
+        } finally {
+            suppressCaptureUntilMs = maxOf(suppressCaptureUntilMs, System.currentTimeMillis() + 180L)
+        }
+    }
+
+    private fun isCaptureSuppressed(): Boolean = System.currentTimeMillis() < suppressCaptureUntilMs
+
     fun refreshFromSystem(context: Context) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        captureCurrentPrimaryClip(context.applicationContext, cm, broadcastToPeers = false, fromListener = false)
+        if (!isCaptureSuppressed()) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (cm != null) {
+                captureCurrentPrimaryClip(context.applicationContext, cm, broadcastToPeers = false, fromListener = false)
+            }
+        }
         pruneExpired()
+    }
+
+    fun getOwnedImageFile(context: Context, entry: ClipboardEntry): File? {
+        val fileName = entry.localImageFile?.takeIf { it.isNotBlank() } ?: return null
+        val file = File(clipImagesDir(context), fileName)
+        return if (file.isFile && file.length() > 0L) file else null
+    }
+
+    fun getOwnedImageUri(context: Context, entry: ClipboardEntry): Uri? {
+        val file = getOwnedImageFile(context, entry) ?: return null
+        return runCatching {
+            FileProvider.getUriForFile(context, ImeImageCommitHelper.fileProviderAuthority(context.packageName), file)
+        }.getOrNull()
     }
 
     fun thumbnailFor(entryId: String): Bitmap? = synchronized(thumbnails) { thumbnails[entryId] }
@@ -157,21 +209,43 @@ object SharedClipboardManager {
 
     suspend fun loadThumbnail(context: Context, entry: ClipboardEntry): Bitmap? {
         synchronized(thumbnails) { thumbnails[entry.id] }?.let { return it }
-        val uriStr = entry.imageUri ?: return null
+        if (entry.imageUri == null && entry.localImageFile == null) return null
         return withContext(Dispatchers.IO) {
-            val cacheFile = File(File(context.cacheDir, "clip_thumbs"), "${entry.id}.jpg")
-            if (cacheFile.exists()) {
+            val cacheFile = File(clipThumbsDir(context), "${entry.id}.jpg")
+            if (!entry.sensitive && cacheFile.exists()) {
                 runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()?.let { bmp ->
                     cacheThumbInMemory(entry.id, bmp)
                     return@withContext bmp
                 }
             }
-            val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return@withContext null
-            val bmp = decodeThumbnailFromUri(context, uri) ?: return@withContext null
+            val ownedFile = getOwnedImageFile(context, entry)
+            val bmp = if (ownedFile != null) {
+                decodeThumbnailFromFile(ownedFile)
+            } else {
+                val uri = entry.imageUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                uri?.let { decodeThumbnailFromUri(context, it) }
+            } ?: return@withContext null
+
             cacheThumbInMemory(entry.id, bmp)
-            persistThumbToDisk(context, entry.id, bmp)
+            if (!entry.sensitive) {
+                persistThumbToDisk(context, entry.id, bmp)
+            }
             bmp
         }
+    }
+
+    private fun decodeThumbnailFromFile(file: File): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxDim > 320) {
+                while (maxDim / (sample * 2) >= 256) sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }.getOrNull()
     }
 
     private fun decodeThumbnailFromUri(context: Context, uri: Uri): Bitmap? {
@@ -208,7 +282,7 @@ object SharedClipboardManager {
 
     private fun persistThumbToDisk(context: Context, entryId: String, bmp: Bitmap) {
         runCatching {
-            val dir = File(context.cacheDir, "clip_thumbs").apply { mkdirs() }
+            val dir = clipThumbsDir(context).apply { mkdirs() }
             FileOutputStream(File(dir, "$entryId.jpg")).use { out ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
             }
@@ -219,7 +293,13 @@ object SharedClipboardManager {
         _syncEnabled.value = enabled
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_SYNC_ENABLED, enabled).apply()
-        if (enabled) startPeerSyncListener()
+        if (enabled) {
+            startPeerSyncListener()
+            scope.launch { refreshSyncStatusFromEcosystem(context.applicationContext) }
+        } else {
+            stopPeerSyncListener()
+            _lastSyncStatus.value = "Sync off (local only)"
+        }
     }
 
     fun setSyncRoomKey(context: Context, room: String) {
@@ -243,7 +323,7 @@ object SharedClipboardManager {
         persistHistory()
     }
 
-    /** Samsung Clipboard Pin-mode batch apply: toggles pin on selected items (if all selected are already pinned, unpins them; otherwise pins all selected). */
+    /** Samsung Clipboard Pin-mode batch apply: toggles pin on selected items (unpins if all pinned, else pins all). */
     fun applyPinSelection(ids: Set<String>) {
         if (ids.isEmpty()) return
         val current = _history.value
@@ -257,13 +337,10 @@ object SharedClipboardManager {
 
     fun deleteEntries(ids: Set<String>) {
         if (ids.isEmpty()) return
+        val removed = _history.value.filter { it.id in ids }
         _history.value = _history.value.filterNot { it.id in ids }
-        if (_suggestion.value?.id in ids) _suggestion.value = null
-        synchronized(thumbnails) { ids.forEach { thumbnails.remove(it) } }
-        appContext?.let { ctx ->
-            val dir = File(ctx.cacheDir, "clip_thumbs")
-            ids.forEach { id -> runCatching { File(dir, "$id.jpg").delete() } }
-        }
+        if (_suggestion.value?.id in ids) dismissSuggestion()
+        cleanupMediaForEntries(removed)
         persistHistory()
     }
 
@@ -272,8 +349,10 @@ object SharedClipboardManager {
     }
 
     fun clearUnpinned() {
+        val removed = _history.value.filterNot { it.pinned }
         _history.value = _history.value.filter { it.pinned }
-        if (_suggestion.value?.pinned != true) _suggestion.value = null
+        if (_suggestion.value?.pinned != true) dismissSuggestion()
+        cleanupMediaForEntries(removed)
         persistHistory()
     }
 
@@ -301,6 +380,7 @@ object SharedClipboardManager {
         broadcastToPeers: Boolean = true,
         fromListener: Boolean = true,
     ) {
+        if (isCaptureSuppressed()) return
         val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
         if (clip.itemCount == 0) return
         val desc = clip.description
@@ -315,7 +395,7 @@ object SharedClipboardManager {
         val rawText = runCatching { item.coerceToText(context)?.toString() }.getOrNull().orEmpty().trim()
 
         val sig = "$clipTimestamp|${uri?.toString() ?: rawText.hashCode()}"
-        // Match Samsung Honeyboard (Lhq/c; + Llq/c;): NEVER re-trigger a Paste pill for an already-seen clip!
+        // Match Samsung Honeyboard: NEVER re-trigger a Paste pill for an already-seen clip
         if (sig == lastSeenClipSignature) return
         lastSeenClipSignature = sig
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -325,27 +405,73 @@ object SharedClipboardManager {
         val effectiveTs = if (clipTimestamp > 0L && clipTimestamp <= now) clipTimestamp else now
         val isFreshEnough = fromListener || (clipTimestamp > 0L && now - clipTimestamp <= SUGGESTION_TTL_MS)
 
-        if (uri != null && (desc?.hasMimeType("image/*") == true || uri.toString().contains("image", true))) {
-            val mime = (0 until (desc?.mimeTypeCount ?: 0))
+        if (uri != null && isImageClip(desc, uri)) {
+            val rawMime = (0 until (desc?.mimeTypeCount ?: 0))
                 .mapNotNull { desc?.getMimeType(it) }
-                .firstOrNull { it.startsWith("image/") } ?: "image/png"
-            val entry = ClipboardEntry(
-                id = UUID.randomUUID().toString(),
+                .firstOrNull { it.startsWith("image/", ignoreCase = true) }
+                ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                ?: "image/png"
+            val normalizedMime = ImeImageCommitHelper.normalizeImageMime(rawMime)
+            val entryId = UUID.randomUUID().toString()
+            val fileName = "$entryId.${ImeImageCommitHelper.extensionForMime(normalizedMime)}"
+            val destFile = File(clipImagesDir(context), fileName)
+
+            // Open the InputStream SYNCHRONOUSLY while the temporary clipboard URI grant is guaranteed active,
+            // then stream-copy the bytes off the main thread on Dispatchers.IO.
+            val openStream: InputStream? = runCatching {
+                context.contentResolver.openInputStream(uri)
+            }.getOrNull()
+
+            val initialEntry = ClipboardEntry(
+                id = entryId,
                 text = "Image",
                 imageUri = uri.toString(),
-                mimeType = mime,
+                localImageFile = null,
+                mimeType = normalizedMime,
                 timestampMs = effectiveTs,
                 sensitive = isSensitiveFlag,
                 sourceDevice = Build.MODEL,
             )
+            insertEntry(initialEntry, showSuggestion = isFreshEnough)
+
             scope.launch {
-                val bmp = decodeThumbnailFromUri(context, uri)
-                if (bmp != null) {
-                    cacheThumbInMemory(entry.id, bmp)
-                    persistThumbToDisk(context, entry.id, bmp)
+                val copied = if (openStream != null) {
+                    openStream.use { stream ->
+                        ImeImageCommitHelper.copyStreamBounded(stream, destFile)
+                    }
+                } else {
+                    false
+                }
+
+                if (copied && destFile.isFile && destFile.length() > 0L) {
+                    val ownedUri = runCatching {
+                        FileProvider.getUriForFile(
+                            context,
+                            ImeImageCommitHelper.fileProviderAuthority(context.packageName),
+                            destFile,
+                        )
+                    }.getOrNull()
+                    if (ownedUri != null) {
+                        updateEntryImageFile(entryId, fileName, ownedUri.toString())
+                    }
+                    val bmp = decodeThumbnailFromFile(destFile)
+                    if (bmp != null) {
+                        cacheThumbInMemory(entryId, bmp)
+                        if (!isSensitiveFlag) {
+                            persistThumbToDisk(context, entryId, bmp)
+                        }
+                    }
+                } else {
+                    destFile.delete()
+                    val bmp = decodeThumbnailFromUri(context, uri)
+                    if (bmp != null) {
+                        cacheThumbInMemory(entryId, bmp)
+                        if (!isSensitiveFlag) {
+                            persistThumbToDisk(context, entryId, bmp)
+                        }
+                    }
                 }
             }
-            insertEntry(entry, showSuggestion = isFreshEnough)
             return
         }
 
@@ -365,16 +491,40 @@ object SharedClipboardManager {
         }
     }
 
+    private fun isImageClip(desc: ClipDescription?, uri: Uri): Boolean {
+        if (desc?.hasMimeType("image/*") == true) return true
+        val count = desc?.mimeTypeCount ?: 0
+        for (i in 0 until count) {
+            if (desc?.getMimeType(i)?.startsWith("image/", ignoreCase = true) == true) return true
+        }
+        val s = uri.toString().lowercase()
+        return s.contains("image") || s.endsWith(".png") || s.endsWith(".jpg") || s.endsWith(".jpeg") || s.endsWith(".webp")
+    }
+
+    private fun updateEntryImageFile(entryId: String, localFileName: String, ownedUri: String) {
+        val current = _history.value
+        val updated = current.map { entry ->
+            if (entry.id == entryId) {
+                entry.copy(imageUri = ownedUri, localImageFile = localFileName)
+            } else {
+                entry
+            }
+        }
+        _history.value = updated
+        val sug = _suggestion.value
+        if (sug?.id == entryId) {
+            _suggestion.value = sug.copy(imageUri = ownedUri, localImageFile = localFileName)
+        }
+        persistHistory()
+    }
+
     private fun insertEntry(entry: ClipboardEntry, showSuggestion: Boolean) {
         val current = _history.value
-        val deduped = current.filterNot {
-            (entry.imageUri != null && it.imageUri == entry.imageUri) ||
-                (entry.imageUri == null && it.imageUri == null && it.text == entry.text)
-        }
-        val next = (listOf(entry) + deduped)
-            .sortedWith(compareByDescending<ClipboardEntry> { it.pinned }.thenByDescending { it.timestampMs })
-            .take(MAX_ITEMS)
+        val (next, evicted) = mergeHistoryWithEviction(current, entry, MAX_ITEMS)
         _history.value = next
+        if (evicted.isNotEmpty()) {
+            cleanupMediaForEntries(evicted)
+        }
         if (showSuggestion) {
             _suggestion.value = entry
             val ttl = if (entry.sensitive) SENSITIVE_TTL_MS else SUGGESTION_TTL_MS
@@ -386,6 +536,9 @@ object SharedClipboardManager {
                     if (_suggestion.value?.id == entry.id) {
                         _suggestion.value = null
                     }
+                    if (entry.sensitive) {
+                        pruneExpired()
+                    }
                 }
             } else {
                 _suggestion.value = null
@@ -394,15 +547,64 @@ object SharedClipboardManager {
         persistHistory()
     }
 
-    private fun pruneExpired() {
-        val now = System.currentTimeMillis()
-        _history.value = _history.value.filterNot { it.sensitive && now - it.timestampMs > SENSITIVE_TTL_MS }
+    internal fun pruneExpired(nowMs: Long = System.currentTimeMillis()) {
+        val expiredSensitive = _history.value.filter { it.sensitive && nowMs - it.timestampMs > SENSITIVE_TTL_MS }
+        if (expiredSensitive.isNotEmpty()) {
+            val expiredIds = expiredSensitive.map { it.id }.toSet()
+            _history.value = _history.value.filterNot { it.id in expiredIds }
+            cleanupMediaForEntries(expiredSensitive)
+        }
         val sug = _suggestion.value
         if (sug != null) {
             val ttl = if (sug.sensitive) SENSITIVE_TTL_MS else SUGGESTION_TTL_MS
-            if (now - sug.timestampMs > ttl) _suggestion.value = null
+            if (nowMs - sug.timestampMs > ttl) {
+                dismissSuggestion()
+            }
         }
     }
+
+    private fun cleanupMediaForEntries(entries: List<ClipboardEntry>) {
+        if (entries.isEmpty()) return
+        synchronized(thumbnails) {
+            entries.forEach { thumbnails.remove(it.id) }
+        }
+        val ctx = appContext ?: return
+        val thumbDir = clipThumbsDir(ctx)
+        val imgDir = clipImagesDir(ctx)
+        scope.launch {
+            entries.forEach { entry ->
+                runCatching { File(thumbDir, "${entry.id}.jpg").delete() }
+                entry.localImageFile?.takeIf { it.isNotBlank() }?.let { fileName ->
+                    runCatching { File(imgDir, fileName).delete() }
+                }
+                // Also clean up any matching <id>.* image file even if localImageFile wasn't set yet
+                imgDir.listFiles { _, name -> name.startsWith("${entry.id}.") }?.forEach {
+                    runCatching { it.delete() }
+                }
+            }
+        }
+    }
+
+    private fun sweepOrphanedFiles(context: Context, retained: List<ClipboardEntry>) {
+        val retainedIds = retained.map { it.id }.toSet()
+        val retainedFiles = retained.mapNotNull { it.localImageFile }.toSet()
+        clipThumbsDir(context).listFiles()?.forEach { file ->
+            val id = file.name.removeSuffix(".jpg")
+            if (id !in retainedIds) runCatching { file.delete() }
+        }
+        clipImagesDir(context).listFiles()?.forEach { file ->
+            val prefixId = file.name.substringBefore('.')
+            if (file.name !in retainedFiles && prefixId !in retainedIds) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    private fun clipImagesDir(context: Context): File =
+        File(context.filesDir, ImeImageCommitHelper.CLIP_IMAGES_DIR)
+
+    private fun clipThumbsDir(context: Context): File =
+        File(context.cacheDir, "clip_thumbs")
 
     private fun persistHistory() {
         val ctx = appContext ?: return
@@ -415,12 +617,79 @@ object SharedClipboardManager {
     }
 
     internal fun isSensitiveText(text: String): Boolean {
-        return otpRegex.matches(text) || cardRegex.containsMatchIn(text)
+        return otpRegex.matches(text) ||
+            cardRegex.containsMatchIn(text) ||
+            ibanRegex.matches(text) ||
+            bearerRegex.containsMatchIn(text)
+    }
+
+    /**
+     * Pure Samsung Honeyboard SmartCandidate visibility policy (unit-testable):
+     * - Field must allow clipboard suggestions (not password / `disableSmartCandidate`) and be empty.
+     * - Entry must not be expired (120s normal, 60s sensitive).
+     * - Image clips only appear when the active editor advertises a matching image MIME type.
+     */
+    internal fun isPastePillEligible(
+        entry: ClipboardEntry?,
+        clipTextAllowedForField: Boolean,
+        isFieldEmptyForClip: Boolean,
+        acceptedMimeTypes: List<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (entry == null || !clipTextAllowedForField || !isFieldEmptyForClip) return false
+        val ttl = if (entry.sensitive) SENSITIVE_TTL_MS else SUGGESTION_TTL_MS
+        if (nowMs - entry.timestampMs > ttl) return false
+        if (entry.imageUri != null || entry.localImageFile != null) {
+            return when (ImeImageCommitHelper.negotiateTargetMime(entry.mimeType, acceptedMimeTypes)) {
+                is ImeImageCommitHelper.MimeDecision.KeepOriginal,
+                is ImeImageCommitHelper.MimeDecision.Transcode -> true
+                is ImeImageCommitHelper.MimeDecision.FallbackOnly -> false
+            }
+        }
+        return entry.text.isNotBlank()
+    }
+
+    /** Pure deduplication + pin-first sort + MAX_ITEMS eviction helper (returns retained & evicted lists). */
+    internal fun mergeHistoryWithEviction(
+        current: List<ClipboardEntry>,
+        incoming: ClipboardEntry,
+        maxItems: Int = MAX_ITEMS,
+    ): Pair<List<ClipboardEntry>, List<ClipboardEntry>> {
+        val duplicates = current.filter {
+            it.id == incoming.id ||
+                (incoming.imageUri != null && it.imageUri == incoming.imageUri) ||
+                (incoming.imageUri == null && it.imageUri == null && it.text == incoming.text)
+        }
+        val preservedPin = incoming.pinned || duplicates.any { it.pinned }
+        val effectiveIncoming = if (preservedPin != incoming.pinned) incoming.copy(pinned = preservedPin) else incoming
+        val deduped = current.filterNot { it in duplicates }
+        val sorted = (listOf(effectiveIncoming) + deduped)
+            .sortedWith(compareByDescending<ClipboardEntry> { it.pinned }.thenByDescending { it.timestampMs })
+        val retained = sorted.take(maxItems)
+        val overflow = sorted.drop(maxItems)
+        val evicted = (duplicates.filterNot { it.id == effectiveIncoming.id } + overflow).distinctBy { it.id }
+        return retained to evicted
     }
 
     // -------------------------------------------------------------------------
-    // AES-256-GCM Encrypted LAN Peer Clipboard Sync (Zero Cloud)
+    // Ecosystem Integration (BES Intelligence Sync) + AES-256-GCM LAN Peer Sync
     // -------------------------------------------------------------------------
+    private fun refreshSyncStatusFromEcosystem(context: Context) {
+        if (!_syncEnabled.value) {
+            _lastSyncStatus.value = "Sync off (local only)"
+            return
+        }
+        val intel = runCatching { IntelligenceSyncClient.queryStatus(context, allowInternet = false) }.getOrNull()
+        _lastSyncStatus.value = when {
+            intel?.paired == true && intel.peerName.isNotBlank() ->
+                "Intelligence Sync (${intel.peerName}) + LAN fallback"
+            intel?.paired == true ->
+                "Intelligence Sync paired + LAN fallback"
+            else ->
+                "Ready on local Wi-Fi (AES-256-GCM)"
+        }
+    }
+
     private fun deriveAesKey(room: String): SecretKeySpec {
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("opennudge-clip-v1:$room".toByteArray(Charsets.UTF_8))
@@ -447,7 +716,7 @@ object SharedClipboardManager {
     }
 
     private fun broadcastEntryToPeers(entry: ClipboardEntry) {
-        if (entry.text.isBlank() || entry.text.length > 3200) return
+        if (entry.sensitive || entry.text.isBlank() || entry.text.length > 3200) return
         val sig = "${entry.text.hashCode()}_${entry.timestampMs / 2000}"
         if (sig == lastBroadcastSignature) return
         lastBroadcastSignature = sig
@@ -481,15 +750,22 @@ object SharedClipboardManager {
         }
     }
 
+    private fun stopPeerSyncListener() {
+        runCatching { activeSyncSocket?.close() }
+        activeSyncSocket = null
+        listenerStarted = false
+    }
+
     private fun startPeerSyncListener() {
-        if (listenerStarted) return
+        if (listenerStarted || !_syncEnabled.value) return
         listenerStarted = true
         scope.launch {
             runCatching {
                 DatagramSocket(SYNC_PORT).use { sock ->
+                    activeSyncSocket = sock
                     sock.broadcast = true
                     val buf = ByteArray(8192)
-                    while (true) {
+                    while (_syncEnabled.value && !sock.isClosed) {
                         val packet = DatagramPacket(buf, buf.size)
                         sock.receive(packet)
                         if (!_syncEnabled.value) continue
@@ -503,6 +779,7 @@ object SharedClipboardManager {
                             json.decodeFromString(SyncWirePacket.serializer(), plain)
                         }.getOrNull() ?: continue
                         if (msg.sender == deviceId || msg.text.isBlank()) continue
+                        if (isSensitiveText(msg.text)) continue
                         val entry = ClipboardEntry(
                             id = msg.id,
                             text = msg.text.take(4000),
@@ -513,18 +790,34 @@ object SharedClipboardManager {
                         )
                         insertEntry(entry, showSuggestion = true)
                         _lastSyncStatus.value = "Synced from ${msg.sender}"
-                        // Also mirror to Android system clipboard when safe so pasting in other apps works too
+                        // Mirror to Android system clipboard with capture suppressed so OnPrimaryClipChangedListener
+                        // does NOT overwrite sourceDevice/syncedFromPeer or echo the clip back to LAN peers.
                         appContext?.let { ctx ->
                             runCatching {
                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("OpenNudge Sync", entry.text))
+                                if (cm != null) {
+                                    runWithSuppressedCapture(holdMs = 500L) {
+                                        cm.setPrimaryClip(ClipData.newPlainText("OpenNudge Sync", entry.text))
+                                    }
+                                    val newTs = if (Build.VERSION.SDK_INT >= 26) {
+                                        runCatching { cm.primaryClip?.description?.timestamp ?: 0L }.getOrDefault(0L)
+                                    } else {
+                                        0L
+                                    }
+                                    val newSig = "$newTs|${entry.text.hashCode()}"
+                                    lastSeenClipSignature = newSig
+                                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                        .edit().putString(KEY_LAST_CLIP_SIG, newSig).apply()
+                                }
                             }
                         }
                     }
                 }
             }.onFailure {
-                listenerStarted = false
+                // Socket closed or port unavailable; allow clean restart later
             }
+            activeSyncSocket = null
+            listenerStarted = false
         }
     }
 }

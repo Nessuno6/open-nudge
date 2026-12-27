@@ -26,10 +26,10 @@ class NudgeAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg in NudgeSettings.HARD_BLOCKED_PACKAGES) return
+        if (pkg == packageName || pkg in NudgeSettings.HARD_BLOCKED_PACKAGES) return
 
         val settings = NudgeRepository.settings.value
-        if (!settings.screenContextEnabled) return
+        if (!settings.showNudgeStrip || !settings.screenContextEnabled) return
         if (pkg !in settings.allowlistedPackages) return
 
         val now = System.currentTimeMillis()

@@ -1,6 +1,7 @@
 package io.github.nessuno6.opennudge
 
 import android.content.Context
+import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.KeyboardTheme
 import helium314.keyboard.latin.App
 import helium314.keyboard.latin.RichInputMethodManager
@@ -29,6 +30,7 @@ class OpenNudgeApplication : App() {
         super.onCreate()
         applySamsungKeyboardDefaultsOnce()
         applyDualLanguagePredictionDefaultsOnce()
+        applyV295FixesOnce()
         NudgeRepository.init(this)
         SharedClipboardManager.init(this)
         GitHubUpdater.ensureNotificationChannel(this)
@@ -85,6 +87,31 @@ class OpenNudgeApplication : App() {
                 .apply()
             setDualLanguagePredictionEnabled(this, true)
             marker.edit().putBoolean("samsung_dual_lang_pred_v1", true).apply()
+        }
+    }
+
+    /**
+     * One-time v2.9.5 healing migration:
+     * - Repairs invalid negative/zero `PREF_AUTO_CORRECT_CONFIDENCE` values from v2.9.4 (which produced NaN in Math.pow).
+     * - Disables HeliBoard's duplicate internal clipboard recorder since OpenNudge's SharedClipboardManager owns history.
+     */
+    private fun applyV295FixesOnce() {
+        val marker = getSharedPreferences("open_nudge_migrations", Context.MODE_PRIVATE)
+        if (marker.getBoolean("opennudge_v295_fixes", false)) return
+        runCatching {
+            val p = prefs()
+            val ed = p.edit()
+                .putBoolean(Settings.PREF_ENABLE_CLIPBOARD_HISTORY, false)
+                .putBoolean(Settings.PREF_SUGGEST_CLIPBOARD_CONTENT, false)
+            if (p.contains(Settings.PREF_AUTO_CORRECT_CONFIDENCE)) {
+                val oldConf = p.getFloat(Settings.PREF_AUTO_CORRECT_CONFIDENCE, 0.24f)
+                when {
+                    oldConf.isNaN() || oldConf < 0f -> ed.putFloat(Settings.PREF_AUTO_CORRECT_CONFIDENCE, 0.85f)
+                    oldConf == 0f -> ed.putFloat(Settings.PREF_AUTO_CORRECT_CONFIDENCE, 0.55f)
+                }
+            }
+            ed.apply()
+            marker.edit().putBoolean("opennudge_v295_fixes", true).apply()
         }
     }
 
@@ -148,6 +175,7 @@ class OpenNudgeApplication : App() {
                 if (RichInputMethodManager.isInitialized()) {
                     RichInputMethodManager.getInstance().refreshSubtypeCaches()
                 }
+                runCatching { KeyboardSwitcher.getInstance().setThemeNeedsReload() }
             }
         }
     }

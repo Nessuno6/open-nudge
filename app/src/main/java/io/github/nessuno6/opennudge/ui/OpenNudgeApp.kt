@@ -76,9 +76,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import helium314.keyboard.keyboard.KeyboardActionListener
+import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.KeyboardTheme
 import helium314.keyboard.latin.settings.Defaults
 import helium314.keyboard.latin.settings.Settings as HeliSettings
+import helium314.keyboard.latin.utils.JniUtils
+import helium314.keyboard.latin.utils.SubtypeSettings
+import helium314.keyboard.latin.utils.locale
 import helium314.keyboard.latin.utils.prefs as heliPrefs
 import helium314.keyboard.settings.SettingsActivity as HeliBoardSettingsActivity
 import io.github.nessuno6.opennudge.BuildConfig
@@ -98,7 +103,6 @@ import io.github.nessuno6.opennudge.ime.NudgeKeyboardService
 import io.github.nessuno6.opennudge.service.NudgeAccessibilityService
 import io.github.nessuno6.opennudge.service.NudgeNotificationListener
 import io.github.nessuno6.opennudge.ui.oneui.OneUi
-import io.github.nessuno6.opennudge.ui.oneui.OneUiAction
 import io.github.nessuno6.opennudge.ui.oneui.OneUiCapsuleButton
 import io.github.nessuno6.opennudge.ui.oneui.OneUiCardGroup
 import io.github.nessuno6.opennudge.ui.oneui.OneUiChip
@@ -106,7 +110,6 @@ import io.github.nessuno6.opennudge.ui.oneui.OneUiDimens
 import io.github.nessuno6.opennudge.ui.oneui.OneUiDuration
 import io.github.nessuno6.opennudge.ui.oneui.OneUiEasing
 import io.github.nessuno6.opennudge.ui.oneui.OneUiGray
-import io.github.nessuno6.opennudge.ui.oneui.OneUiHeroScaffold
 import io.github.nessuno6.opennudge.ui.oneui.OneUiListRow
 import io.github.nessuno6.opennudge.ui.oneui.OneUiSectionLabel
 import io.github.nessuno6.opennudge.ui.oneui.OneUiShapes
@@ -117,6 +120,7 @@ import io.github.nessuno6.opennudge.ui.oneui.recoilClickable
 import io.github.nessuno6.opennudge.updater.GitHubUpdater
 import io.github.nessuno6.opennudge.updater.UpdateInfo
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private enum class MenuSection(val title: String) {
     LANGUAGES("Languages and types"),
@@ -166,6 +170,7 @@ fun OpenNudgeApp() {
     var playgroundInput by rememberSaveable { mutableStateOf("") }
     var geminiKeyDraft by remember { mutableStateOf("") }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
@@ -260,7 +265,10 @@ fun OpenNudgeApp() {
         if (!isCheckingUpdate) {
             scope.launch {
                 isCheckingUpdate = true
-                updateInfo = GitHubUpdater.checkForUpdate().getOrNull()
+                updateError = null
+                val result = GitHubUpdater.checkForUpdate()
+                result.onSuccess { updateInfo = it }
+                    .onFailure { updateError = it.message ?: "Unable to check GitHub Releases" }
                 isCheckingUpdate = false
             }
         }
@@ -269,8 +277,10 @@ fun OpenNudgeApp() {
         val url = updateInfo?.apkDownloadUrl
         if (!url.isNullOrBlank()) {
             scope.launch {
+                updateError = null
                 downloadProgress = 0.01f
-                GitHubUpdater.downloadAndInstallApk(context, url) { p -> downloadProgress = p }
+                val result = GitHubUpdater.downloadAndInstallApk(context, url) { p -> downloadProgress = p }
+                result.onFailure { updateError = it.message ?: "Update download failed" }
                 downloadProgress = null
             }
         }
@@ -313,6 +323,7 @@ fun OpenNudgeApp() {
                         playgroundInput = playgroundInput,
                         geminiKeyDraft = geminiKeyDraft,
                         updateInfo = updateInfo,
+                        updateError = updateError,
                         isCheckingUpdate = isCheckingUpdate,
                         downloadProgress = downloadProgress,
                         hazeState = hazeState,
@@ -383,6 +394,7 @@ fun OpenNudgeApp() {
                         playgroundInput = playgroundInput,
                         geminiKeyDraft = geminiKeyDraft,
                         updateInfo = updateInfo,
+                        updateError = updateError,
                         isCheckingUpdate = isCheckingUpdate,
                         downloadProgress = downloadProgress,
                         hazeState = hazeState,
@@ -430,9 +442,27 @@ private fun MenuCategoryList(
 ) {
     val c = OneUi.colors
     val ctx = LocalContext.current
+    val prefs = remember(ctx) { ctx.heliPrefs() }
     val clipSyncEnabled by SharedClipboardManager.syncEnabled.collectAsState()
     val clipCount = SharedClipboardManager.history.collectAsState().value.size
     val clipSyncStatus by SharedClipboardManager.lastSyncStatus.collectAsState()
+
+    val activeLanguageNames = remember(status.imeEnabled, selected) {
+        readEnabledLanguageNames(ctx)
+    }
+    val activeLangsSummary = activeLanguageNames.joinToString(", ")
+    val showSuggestionsOn = prefs.getBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, Defaults.PREF_SHOW_SUGGESTIONS)
+    val autoReplaceOn = prefs.getBoolean(HeliSettings.PREF_AUTO_CORRECTION, Defaults.PREF_AUTO_CORRECTION)
+    val spellCheckOn = prefs.getBoolean(HeliSettings.PREF_SPELLCHECK_SUGGEST, Defaults.PREF_SPELLCHECK_SUGGEST)
+    val followDayNight = prefs.getBoolean(HeliSettings.PREF_THEME_DAY_NIGHT, true)
+    val fixedThemeColors = prefs.getString(HeliSettings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT)
+    val themeSummary = when {
+        followDayNight -> if (c.isDark) "System default (Dark)" else "System default (Light)"
+        fixedThemeColors == KeyboardTheme.THEME_ONEUI_DARK -> "Dark"
+        else -> "Light"
+    }
+    val splitLand = prefs.getBoolean(HeliSettings.PREF_ENABLE_SPLIT_KEYBOARD_LANDSCAPE, true)
+    val modeSummary = if (splitLand) "Standard keyboard, Split in landscape" else "Standard keyboard"
 
     val aiStatus = buildString {
         append(if (telemetry.loaded) "Nano-Net v2 (${telemetry.sizeBytes / 1024} KB)" else "Local-first")
@@ -467,7 +497,7 @@ private fun MenuCategoryList(
                 OneUiCardGroup {
                     SamsungSettingsRow(
                         title = "Languages and types",
-                        blueSummary = if (status.imeEnabled) "English, Italiano" else "Tap to enable keyboard",
+                        blueSummary = if (status.imeEnabled) activeLangsSummary else "Tap to enable keyboard",
                         selected = selected == MenuSection.LANGUAGES,
                         showDivider = false,
                         onClick = { onSelect(MenuSection.LANGUAGES) },
@@ -495,21 +525,21 @@ private fun MenuCategoryList(
                     )
                     SamsungSettingsRow(
                         title = "Predictive text",
-                        blueSummary = "Italiano, English (UK)",
+                        blueSummary = if (showSuggestionsOn) activeLangsSummary else "Off",
                         selected = selected == MenuSection.PREDICTIVE_TEXT,
                         showDivider = true,
                         onClick = { onSelect(MenuSection.PREDICTIVE_TEXT) },
                     )
                     SamsungSettingsRow(
                         title = "Auto replace",
-                        blueSummary = "Italiano, English (UK)",
+                        blueSummary = if (autoReplaceOn) activeLangsSummary else "Off",
                         selected = selected == MenuSection.AUTO_REPLACE,
                         showDivider = true,
                         onClick = { onSelect(MenuSection.AUTO_REPLACE) },
                     )
                     SamsungSettingsRow(
                         title = "Auto spell check",
-                        blueSummary = "Italiano, English (UK)",
+                        blueSummary = if (spellCheckOn) activeLangsSummary else "Off",
                         selected = selected == MenuSection.AUTO_SPELL_CHECK,
                         showDivider = true,
                         onClick = { onSelect(MenuSection.AUTO_SPELL_CHECK) },
@@ -555,14 +585,14 @@ private fun MenuCategoryList(
                     )
                     SamsungSettingsRow(
                         title = "Theme",
-                        blueSummary = if (c.isDark) "Dark" else "Light",
+                        blueSummary = themeSummary,
                         selected = selected == MenuSection.STYLE_LAYOUT,
                         showDivider = true,
                         onClick = { onSelect(MenuSection.STYLE_LAYOUT) },
                     )
                     SamsungSettingsRow(
                         title = "Mode",
-                        blueSummary = "Standard keyboard, Split keyboard",
+                        blueSummary = modeSummary,
                         selected = false,
                         showDivider = true,
                         onClick = { onSelect(MenuSection.STYLE_LAYOUT) },
@@ -899,6 +929,7 @@ private fun MenuDetailPane(
     playgroundInput: String,
     geminiKeyDraft: String,
     updateInfo: UpdateInfo?,
+    updateError: String?,
     isCheckingUpdate: Boolean,
     downloadProgress: Float?,
     hazeState: HazeState,
@@ -930,6 +961,7 @@ private fun MenuDetailPane(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 24 }
     }
     val prefs = remember(ctx) { ctx.heliPrefs() }
+    val activeLangs = remember(ctx, section) { readEnabledLanguageNames(ctx) }
 
     Box(Modifier.fillMaxSize().background(c.background)) {
         LazyColumn(
@@ -948,23 +980,17 @@ private fun MenuDetailPane(
         ) {
             when (section) {
                 MenuSection.LANGUAGES -> {
-                    // Exact match to Samsung Keyboard "Languages and types" (sk_set_01_langs.png)
                     item(key = "lang-list") {
                         OneUiCardGroup {
-                            SamsungSettingsRow(
-                                title = "Italiano",
-                                blueSummary = "Qwerty",
-                                selected = false,
-                                showDivider = true,
-                                onClick = onOpenHeliBoardSettings,
-                            )
-                            SamsungSettingsRow(
-                                title = "English (UK)",
-                                blueSummary = "Qwerty",
-                                selected = false,
-                                showDivider = false,
-                                onClick = onOpenHeliBoardSettings,
-                            )
+                            activeLangs.forEachIndexed { idx, langName ->
+                                SamsungSettingsRow(
+                                    title = langName,
+                                    blueSummary = "Qwerty",
+                                    selected = false,
+                                    showDivider = idx < activeLangs.lastIndex,
+                                    onClick = onOpenHeliBoardSettings,
+                                )
+                            }
                         }
                     }
                     item(key = "lang-manage") {
@@ -995,10 +1021,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     showNumRow = !showNumRow
                                     prefs.edit().putBoolean(HeliSettings.PREF_SHOW_NUMBER_ROW, showNumRow).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     showNumRow = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_SHOW_NUMBER_ROW, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1010,19 +1038,30 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     showNumRowInSym = !showNumRowInSym
                                     prefs.edit().putBoolean(HeliSettings.PREF_SHOW_NUMBER_ROW_IN_SYMBOLS, showNumRowInSym).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     showNumRowInSym = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_SHOW_NUMBER_ROW_IN_SYMBOLS, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                         }
                     }
                     item(key = "lang-switch-method") {
+                        val spaceSwipeMode = prefs.getString(
+                            HeliSettings.PREF_SPACE_HORIZONTAL_SWIPE,
+                            Defaults.PREF_SPACE_HORIZONTAL_SWIPE,
+                        )
+                        val switchSummary = if (spaceSwipeMode == KeyboardActionListener.SwipeAction.SWITCH_LANGUAGE.name) {
+                            "Language key (Globe), Space bar long-press & Space bar swipe"
+                        } else {
+                            "Language key (Globe) & Space bar long-press"
+                        }
                         OneUiCardGroup {
                             SamsungSettingsRow(
                                 title = "Language switching method",
-                                blueSummary = "Language key (Globe) & Space bar swipe",
+                                blueSummary = switchSummary,
                                 selected = false,
                                 showDivider = false,
                                 onClick = { if (status.imeEnabled) onPickIme() else onOpenImeSettings() },
@@ -1044,6 +1083,7 @@ private fun MenuDetailPane(
                                 .recoilClickable(RecoilKind.Card, CircleShape) {
                                     showSugg = !showSugg
                                     prefs.edit().putBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, showSugg).apply()
+                                    notifyKeyboardReload()
                                 }
                                 .padding(horizontal = 22.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1059,6 +1099,7 @@ private fun MenuDetailPane(
                                 onCheckedChange = {
                                     showSugg = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_SHOW_SUGGESTIONS, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                         }
@@ -1085,10 +1126,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     nextWord = !nextWord
                                     prefs.edit().putBoolean(HeliSettings.PREF_BIGRAM_PREDICTIONS, nextWord).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     nextWord = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_BIGRAM_PREDICTIONS, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1100,10 +1143,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     alwaysShow = !alwaysShow
                                     prefs.edit().putBoolean(HeliSettings.PREF_ALWAYS_SHOW_SUGGESTIONS, alwaysShow).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     alwaysShow = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_ALWAYS_SHOW_SUGGESTIONS, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1115,10 +1160,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     personalized = !personalized
                                     prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_PERSONALIZED_DICTS, personalized).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     personalized = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_PERSONALIZED_DICTS, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                         }
@@ -1126,8 +1173,15 @@ private fun MenuDetailPane(
                     item(key = "pred-langs") {
                         SamsungSettingsSectionHeader("Languages")
                         OneUiCardGroup {
-                            SamsungSettingsRow("Italiano", "On-device dictionary active", selected = false, showDivider = true, onClick = onOpenHeliBoardSettings)
-                            SamsungSettingsRow("English (UK)", "On-device dictionary active", selected = false, showDivider = false, onClick = onOpenHeliBoardSettings)
+                            activeLangs.forEachIndexed { idx, lang ->
+                                SamsungSettingsRow(
+                                    title = lang,
+                                    blueSummary = "On-device dictionary active",
+                                    selected = false,
+                                    showDivider = idx < activeLangs.lastIndex,
+                                    onClick = onOpenHeliBoardSettings,
+                                )
+                            }
                         }
                     }
                 }
@@ -1145,6 +1199,7 @@ private fun MenuDetailPane(
                                 .recoilClickable(RecoilKind.Card, CircleShape) {
                                     autoCorrect = !autoCorrect
                                     prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CORRECTION, autoCorrect).apply()
+                                    notifyKeyboardReload()
                                 }
                                 .padding(horizontal = 22.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1160,6 +1215,7 @@ private fun MenuDetailPane(
                                 onCheckedChange = {
                                     autoCorrect = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CORRECTION, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                         }
@@ -1174,7 +1230,11 @@ private fun MenuDetailPane(
                     }
                     item(key = "ar-intensity") {
                         var moreAuto by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_MORE_AUTO_CORRECTION, Defaults.PREF_MORE_AUTO_CORRECTION)) }
-                        var confidence by remember { mutableStateOf(prefs.getFloat(HeliSettings.PREF_AUTO_CORRECT_CONFIDENCE, Defaults.PREF_AUTO_CORRECT_CONFIDENCE)) }
+                        var backspaceReverts by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_BACKSPACE_REVERTS_AUTOCORRECT, Defaults.PREF_BACKSPACE_REVERTS_AUTOCORRECT)) }
+                        var confidence by remember {
+                            val raw = prefs.getFloat(HeliSettings.PREF_AUTO_CORRECT_CONFIDENCE, Defaults.PREF_AUTO_CORRECT_CONFIDENCE)
+                            mutableStateOf(if (raw.isNaN()) Defaults.PREF_AUTO_CORRECT_CONFIDENCE else raw.coerceIn(0f, 1f))
+                        }
                         OneUiCardGroup {
                             Column(
                                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
@@ -1185,17 +1245,19 @@ private fun MenuDetailPane(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    // HeliBoard 0..1 confidence scale (higher = more aggressive; threshold = 0.5 - 0.5 * conf^0.33)
                                     listOf(
-                                        "Weak" to 0.18f,
-                                        "Moderate" to 0.0f,
-                                        "Aggressive" to -0.18f,
-                                    ).forEach { (label, threshold) ->
+                                        "Weak" to 0.24f,
+                                        "Moderate" to 0.55f,
+                                        "Aggressive" to 0.85f,
+                                    ).forEach { (label, value) ->
                                         OneUiChip(
                                             text = label,
-                                            selected = kotlin.math.abs(confidence - threshold) < 0.06f,
+                                            selected = kotlin.math.abs(confidence - value) < 0.15f,
                                             onClick = {
-                                                confidence = threshold
-                                                prefs.edit().putFloat(HeliSettings.PREF_AUTO_CORRECT_CONFIDENCE, threshold).apply()
+                                                confidence = value
+                                                prefs.edit().putFloat(HeliSettings.PREF_AUTO_CORRECT_CONFIDENCE, value).apply()
+                                                notifyKeyboardReload()
                                             },
                                         )
                                     }
@@ -1207,14 +1269,33 @@ private fun MenuDetailPane(
                                 blueSummary = "Also correct typos in single-line inputs",
                                 checked = moreAuto,
                                 showSplitDivider = false,
-                                showDivider = false,
+                                showDivider = true,
                                 onRowClick = {
                                     moreAuto = !moreAuto
                                     prefs.edit().putBoolean(HeliSettings.PREF_MORE_AUTO_CORRECTION, moreAuto).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     moreAuto = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_MORE_AUTO_CORRECTION, it).apply()
+                                    notifyKeyboardReload()
+                                },
+                            )
+                            SamsungSettingsSwitchRow(
+                                title = "Backspace undoes auto-replace",
+                                blueSummary = "Restore your original word when tapping Backspace",
+                                checked = backspaceReverts,
+                                showSplitDivider = false,
+                                showDivider = false,
+                                onRowClick = {
+                                    backspaceReverts = !backspaceReverts
+                                    prefs.edit().putBoolean(HeliSettings.PREF_BACKSPACE_REVERTS_AUTOCORRECT, backspaceReverts).apply()
+                                    notifyKeyboardReload()
+                                },
+                                onCheckedChange = {
+                                    backspaceReverts = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_BACKSPACE_REVERTS_AUTOCORRECT, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                         }
@@ -1222,15 +1303,18 @@ private fun MenuDetailPane(
                     item(key = "ar-langs") {
                         SamsungSettingsSectionHeader("Languages")
                         OneUiCardGroup {
-                            SamsungSettingsRow("Italiano", "Enabled", selected = false, showDivider = true, onClick = onOpenHeliBoardSettings)
-                            SamsungSettingsRow("English (UK)", "Enabled", selected = false, showDivider = false, onClick = onOpenHeliBoardSettings)
+                            activeLangs.forEachIndexed { idx, lang ->
+                                SamsungSettingsRow(lang, "Enabled", selected = false, showDivider = idx < activeLangs.lastIndex, onClick = onOpenHeliBoardSettings)
+                            }
                         }
                     }
                 }
 
                 MenuSection.AUTO_SPELL_CHECK -> {
                     item(key = "sc-master") {
-                        var spellEnabled by remember { mutableStateOf(prefs.getBoolean("open_nudge_spell_check", true)) }
+                        var spellEnabled by remember {
+                            mutableStateOf(prefs.getBoolean(HeliSettings.PREF_SPELLCHECK_SUGGEST, Defaults.PREF_SPELLCHECK_SUGGEST))
+                        }
                         val masterPillBg = if (c.isDark) Color(0xFF232327) else Color(0xFFE7E7EB) // ONEUI-OK: Samsung master switch pill surface
                         Row(
                             modifier = Modifier
@@ -1240,7 +1324,7 @@ private fun MenuDetailPane(
                                 .background(masterPillBg)
                                 .recoilClickable(RecoilKind.Card, CircleShape) {
                                     spellEnabled = !spellEnabled
-                                    prefs.edit().putBoolean("open_nudge_spell_check", spellEnabled).apply()
+                                    prefs.edit().putBoolean(HeliSettings.PREF_SPELLCHECK_SUGGEST, spellEnabled).apply()
                                 }
                                 .padding(horizontal = 22.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1255,7 +1339,7 @@ private fun MenuDetailPane(
                                 checked = spellEnabled,
                                 onCheckedChange = {
                                     spellEnabled = it
-                                    prefs.edit().putBoolean("open_nudge_spell_check", it).apply()
+                                    prefs.edit().putBoolean(HeliSettings.PREF_SPELLCHECK_SUGGEST, it).apply()
                                 },
                             )
                         }
@@ -1271,8 +1355,9 @@ private fun MenuDetailPane(
                     item(key = "sc-langs") {
                         SamsungSettingsSectionHeader("Languages")
                         OneUiCardGroup {
-                            SamsungSettingsRow("Italiano", "Spell check active", selected = false, showDivider = true, onClick = onOpenImeSettings)
-                            SamsungSettingsRow("English (UK)", "Spell check active", selected = false, showDivider = true, onClick = onOpenImeSettings)
+                            activeLangs.forEach { lang ->
+                                SamsungSettingsRow(lang, "Spell check active", selected = false, showDivider = true, onClick = onOpenImeSettings)
+                            }
                             SamsungSettingsRow(
                                 title = "System spell checker",
                                 blueSummary = "Manage Android default spell checker",
@@ -1289,12 +1374,12 @@ private fun MenuDetailPane(
                 }
 
                 MenuSection.MORE_TYPING -> {
-                    // Exact match to Samsung Keyboard "More typing options" (sk_set_03_more_typing.png)
                     item(key = "more-typing-card") {
                         var autoCap by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTO_CAP, Defaults.PREF_AUTO_CAP)) }
                         var autoSpacing by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_PUNCTUATION, Defaults.PREF_AUTOSPACE_AFTER_PUNCTUATION)) }
                         var doubleSpacePeriod by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, Defaults.PREF_KEY_USE_DOUBLE_SPACE_PERIOD)) }
                         var dualLang by remember { mutableStateOf(OpenNudgeApplication.isDualLanguagePredictionEnabled(ctx)) }
+                        val activeLangsSummary = activeLangs.joinToString(", ")
                         OneUiCardGroup {
                             SamsungSettingsSwitchRow(
                                 title = "Auto capitalise",
@@ -1305,15 +1390,17 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     autoCap = !autoCap
                                     prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CAP, autoCap).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     autoCap = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_AUTO_CAP, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
                                 title = "Auto spacing",
-                                blueSummary = "Italiano, English (UK)",
+                                blueSummary = activeLangsSummary,
                                 checked = autoSpacing,
                                 showSplitDivider = false,
                                 showDivider = true,
@@ -1323,6 +1410,7 @@ private fun MenuDetailPane(
                                         .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_PUNCTUATION, autoSpacing)
                                         .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_SUGGESTION, autoSpacing)
                                         .apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     autoSpacing = it
@@ -1330,6 +1418,7 @@ private fun MenuDetailPane(
                                         .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_PUNCTUATION, it)
                                         .putBoolean(HeliSettings.PREF_AUTOSPACE_AFTER_SUGGESTION, it)
                                         .apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1341,10 +1430,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     doubleSpacePeriod = !doubleSpacePeriod
                                     prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, doubleSpacePeriod).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     doubleSpacePeriod = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1371,6 +1462,9 @@ private fun MenuDetailPane(
                         var autoDayNight by remember {
                             mutableStateOf(prefs.getBoolean(HeliSettings.PREF_THEME_DAY_NIGHT, true))
                         }
+                        var fixedTheme by remember {
+                            mutableStateOf(prefs.getString(HeliSettings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT) ?: KeyboardTheme.THEME_ONEUI_LIGHT)
+                        }
                         var keyBorders by remember {
                             mutableStateOf(prefs.getBoolean(HeliSettings.PREF_THEME_KEY_BORDERS, true))
                         }
@@ -1380,7 +1474,7 @@ private fun MenuDetailPane(
                         OneUiCardGroup {
                             SamsungSettingsSwitchRow(
                                 title = "Follow system dark mode",
-                                blueSummary = if (autoDayNight) "Switches between One UI Light and Dark" else "Fixed theme",
+                                blueSummary = if (autoDayNight) "Switches between One UI Light and Dark" else "Fixed keyboard theme",
                                 checked = autoDayNight,
                                 showSplitDivider = false,
                                 showDivider = true,
@@ -1388,19 +1482,50 @@ private fun MenuDetailPane(
                                     autoDayNight = !autoDayNight
                                     prefs.edit()
                                         .putBoolean(HeliSettings.PREF_THEME_DAY_NIGHT, autoDayNight)
-                                        .putString(HeliSettings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT)
+                                        .putString(HeliSettings.PREF_THEME_COLORS, if (autoDayNight) KeyboardTheme.THEME_ONEUI_LIGHT else fixedTheme)
                                         .putString(HeliSettings.PREF_THEME_COLORS_NIGHT, KeyboardTheme.THEME_ONEUI_DARK)
                                         .apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     autoDayNight = it
                                     prefs.edit()
                                         .putBoolean(HeliSettings.PREF_THEME_DAY_NIGHT, it)
-                                        .putString(HeliSettings.PREF_THEME_COLORS, KeyboardTheme.THEME_ONEUI_LIGHT)
+                                        .putString(HeliSettings.PREF_THEME_COLORS, if (it) KeyboardTheme.THEME_ONEUI_LIGHT else fixedTheme)
                                         .putString(HeliSettings.PREF_THEME_COLORS_NIGHT, KeyboardTheme.THEME_ONEUI_DARK)
                                         .apply()
+                                    notifyKeyboardReload()
                                 },
                             )
+                            if (!autoDayNight) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text("Fixed theme", style = OneUi.type.listPrimary, color = c.onSurface)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OneUiChip(
+                                            text = "One UI Light",
+                                            selected = fixedTheme != KeyboardTheme.THEME_ONEUI_DARK,
+                                            onClick = {
+                                                fixedTheme = KeyboardTheme.THEME_ONEUI_LIGHT
+                                                prefs.edit().putString(HeliSettings.PREF_THEME_COLORS, fixedTheme).apply()
+                                                notifyKeyboardReload()
+                                            },
+                                        )
+                                        OneUiChip(
+                                            text = "One UI Dark",
+                                            selected = fixedTheme == KeyboardTheme.THEME_ONEUI_DARK,
+                                            onClick = {
+                                                fixedTheme = KeyboardTheme.THEME_ONEUI_DARK
+                                                prefs.edit().putString(HeliSettings.PREF_THEME_COLORS, fixedTheme).apply()
+                                                notifyKeyboardReload()
+                                            },
+                                        )
+                                    }
+                                }
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(0.75.dp).background(c.divider))
+                            }
                             SamsungSettingsSwitchRow(
                                 title = "Key borders",
                                 blueSummary = "Samsung One UI 9 rounded key tiles",
@@ -1410,10 +1535,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     keyBorders = !keyBorders
                                     prefs.edit().putBoolean(HeliSettings.PREF_THEME_KEY_BORDERS, keyBorders).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     keyBorders = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_THEME_KEY_BORDERS, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1425,10 +1552,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     splitLandscape = !splitLandscape
                                     prefs.edit().putBoolean(HeliSettings.PREF_ENABLE_SPLIT_KEYBOARD_LANDSCAPE, splitLandscape).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     splitLandscape = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_ENABLE_SPLIT_KEYBOARD_LANDSCAPE, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsRow(
@@ -1444,26 +1573,75 @@ private fun MenuDetailPane(
 
                 MenuSection.SWIPE_FEEDBACK -> {
                     item(key = "swipe-card") {
+                        val hasGestureLib = remember { JniUtils.sHaveGestureLib }
                         var glide by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_GESTURE_INPUT, Defaults.PREF_GESTURE_INPUT)) }
+                        var spaceSwipe by remember {
+                            mutableStateOf(
+                                prefs.getString(HeliSettings.PREF_SPACE_HORIZONTAL_SWIPE, Defaults.PREF_SPACE_HORIZONTAL_SWIPE)
+                                    ?: Defaults.PREF_SPACE_HORIZONTAL_SWIPE,
+                            )
+                        }
                         var vibrate by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_VIBRATE_ON, Defaults.PREF_VIBRATE_ON)) }
+                        var sound by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_SOUND_ON, Defaults.PREF_SOUND_ON)) }
                         var popup by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_POPUP_ON, Defaults.PREF_POPUP_ON)) }
                         var deleteSwipe by remember { mutableStateOf(prefs.getBoolean(HeliSettings.PREF_DELETE_SWIPE, Defaults.PREF_DELETE_SWIPE)) }
                         OneUiCardGroup {
                             SamsungSettingsSwitchRow(
                                 title = "Keyboard swipe controls (glide typing)",
-                                blueSummary = "Slide finger across keys to type words",
-                                checked = glide,
+                                blueSummary = if (hasGestureLib) {
+                                    "Slide finger across keys to type words"
+                                } else {
+                                    "Requires gesture library (import in Advanced HeliBoard settings)"
+                                },
+                                checked = hasGestureLib && glide,
                                 showSplitDivider = false,
                                 showDivider = true,
                                 onRowClick = {
-                                    glide = !glide
-                                    prefs.edit().putBoolean(HeliSettings.PREF_GESTURE_INPUT, glide).apply()
+                                    if (hasGestureLib) {
+                                        glide = !glide
+                                        prefs.edit().putBoolean(HeliSettings.PREF_GESTURE_INPUT, glide).apply()
+                                        notifyKeyboardReload()
+                                    } else {
+                                        onOpenHeliBoardSettings()
+                                    }
                                 },
                                 onCheckedChange = {
-                                    glide = it
-                                    prefs.edit().putBoolean(HeliSettings.PREF_GESTURE_INPUT, it).apply()
+                                    if (hasGestureLib) {
+                                        glide = it
+                                        prefs.edit().putBoolean(HeliSettings.PREF_GESTURE_INPUT, it).apply()
+                                        notifyKeyboardReload()
+                                    } else {
+                                        onOpenHeliBoardSettings()
+                                    }
                                 },
                             )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("Space bar horizontal swipe", style = OneUi.type.listPrimary, color = c.onSurface)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        "Move cursor" to KeyboardActionListener.SwipeAction.MOVE_CURSOR.name,
+                                        "Switch language" to KeyboardActionListener.SwipeAction.SWITCH_LANGUAGE.name,
+                                        "Off" to KeyboardActionListener.SwipeAction.NONE.name,
+                                    ).forEach { (label, prefValue) ->
+                                        OneUiChip(
+                                            text = label,
+                                            selected = spaceSwipe == prefValue,
+                                            onClick = {
+                                                spaceSwipe = prefValue
+                                                prefs.edit().putString(HeliSettings.PREF_SPACE_HORIZONTAL_SWIPE, prefValue).apply()
+                                                notifyKeyboardReload()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(0.75.dp).background(c.divider))
                             SamsungSettingsSwitchRow(
                                 title = "Touch vibration",
                                 blueSummary = "Haptic feedback on key press",
@@ -1473,10 +1651,29 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     vibrate = !vibrate
                                     prefs.edit().putBoolean(HeliSettings.PREF_VIBRATE_ON, vibrate).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     vibrate = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_VIBRATE_ON, it).apply()
+                                    notifyKeyboardReload()
+                                },
+                            )
+                            SamsungSettingsSwitchRow(
+                                title = "Keypress sound",
+                                blueSummary = "Play click sound when typing",
+                                checked = sound,
+                                showSplitDivider = false,
+                                showDivider = true,
+                                onRowClick = {
+                                    sound = !sound
+                                    prefs.edit().putBoolean(HeliSettings.PREF_SOUND_ON, sound).apply()
+                                    notifyKeyboardReload()
+                                },
+                                onCheckedChange = {
+                                    sound = it
+                                    prefs.edit().putBoolean(HeliSettings.PREF_SOUND_ON, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1488,10 +1685,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     popup = !popup
                                     prefs.edit().putBoolean(HeliSettings.PREF_POPUP_ON, popup).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     popup = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_POPUP_ON, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                             SamsungSettingsSwitchRow(
@@ -1503,10 +1702,12 @@ private fun MenuDetailPane(
                                 onRowClick = {
                                     deleteSwipe = !deleteSwipe
                                     prefs.edit().putBoolean(HeliSettings.PREF_DELETE_SWIPE, deleteSwipe).apply()
+                                    notifyKeyboardReload()
                                 },
                                 onCheckedChange = {
                                     deleteSwipe = it
                                     prefs.edit().putBoolean(HeliSettings.PREF_DELETE_SWIPE, it).apply()
+                                    notifyKeyboardReload()
                                 },
                             )
                         }
@@ -2027,12 +2228,13 @@ private fun MenuDetailPane(
                                 summary = when {
                                     downloadProgress != null -> "Downloading ${(downloadProgress * 100).toInt()}%..."
                                     isCheckingUpdate -> "Checking GitHub..."
+                                    updateError != null -> updateError
                                     updateInfo?.hasUpdate == true -> "Update v${updateInfo.latestVersion} available"
                                     updateInfo != null -> "Up to date"
                                     else -> "Checks Nessuno6/open-nudge daily"
                                 },
                                 leadingIcon = painterResource(R.drawable.oui_ic_info),
-                                showDivider = false,
+                                showDivider = updateInfo?.hasUpdate == true && !updateInfo.releaseNotes.isBlank(),
                                 trailing = {
                                     if (updateInfo?.hasUpdate == true && !updateInfo.apkDownloadUrl.isNullOrBlank()) {
                                         OneUiCapsuleButton(
@@ -2046,6 +2248,15 @@ private fun MenuDetailPane(
                                 },
                                 onClick = onCheckUpdate,
                             )
+                            if (updateInfo?.hasUpdate == true && updateInfo.releaseNotes.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text("What's new in v${updateInfo.latestVersion}", style = OneUi.type.sectionLabel, color = c.onSurfaceVariant)
+                                    Text(updateInfo.releaseNotes.take(400), style = OneUi.type.body, color = c.onSurface)
+                                }
+                            }
                         }
                     }
                 }
@@ -2156,6 +2367,23 @@ private fun OneUiLabeledField(
             )
         }
     }
+}
+
+private fun notifyKeyboardReload() {
+    runCatching { KeyboardSwitcher.getInstance().setThemeNeedsReload() }
+}
+
+private fun readEnabledLanguageNames(context: Context): List<String> {
+    return runCatching {
+        SubtypeSettings.init(context)
+        val subtypes = SubtypeSettings.getEnabledSubtypes(fallback = true)
+        val names = subtypes.mapNotNull { sub ->
+            val loc = sub.locale()
+            val display = loc.getDisplayName(loc).replaceFirstChar { it.titlecase(loc) }
+            display.takeIf { it.isNotBlank() }
+        }.distinct()
+        names.ifEmpty { listOf("Italiano", "English (UK)") }
+    }.getOrElse { listOf("Italiano", "English (UK)") }
 }
 
 private fun showImePicker(context: Context) {

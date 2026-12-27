@@ -56,10 +56,10 @@ data class NudgeSettings(
     val screenContextEnabled: Boolean = true,
     val notificationContextEnabled: Boolean = true,
     val allowlistedPackages: Set<String> = DEFAULT_ALLOWLIST,
-    // Local-only autofill vault (never sent to cloud)
-    val snippetEmail: String = "me@example.com",
-    val snippetPhone: String = "+39 333 000 0000",
-    val snippetAddress: String = "Via Torino 12, Milano",
+    // Local-only autofill vault (never sent to cloud; empty by default until configured by user)
+    val snippetEmail: String = "",
+    val snippetPhone: String = "",
+    val snippetAddress: String = "",
     val snippetIban: String = "",
 ) {
     companion object {
