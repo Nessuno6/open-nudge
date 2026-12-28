@@ -1,6 +1,7 @@
 package io.github.nessuno6.opennudge.core
 
 import android.content.Context
+import io.github.nessuno6.opennudge.service.NudgeAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * In-memory reactive store bridging NotificationListener, AccessibilityService,
@@ -127,6 +129,12 @@ object NudgeRepository {
     @Volatile
     private var inFlightReplyHash: Int = 0
 
+    // RAM-only recent conversation turns per package so tapping the Galaxy AI icon can
+    // immediately ask the fine-tuned model for 3 replies even if no new event just fired.
+    private val recentTurnsByPackage = ConcurrentHashMap<String, Pair<String?, List<ChatTurn>>>()
+    @Volatile
+    private var lastConversationPackage: String? = null
+
     fun clearScreenContextIfDifferentPackage(pkg: String) {
         if (activePackage != pkg) {
             activePackage = pkg
@@ -167,6 +175,11 @@ object NudgeRepository {
         val cfg = _settings.value
         if (!cfg.showNudgeStrip) return
         if (source != NudgeSource.PLAYGROUND && sourcePackage !in cfg.allowlistedPackages) return
+
+        if (turns.isNotEmpty()) {
+            recentTurnsByPackage[sourcePackage] = conversationTitle to turns
+            lastConversationPackage = sourcePackage
+        }
 
         val lastTurn = turns.lastOrNull()
         if (lastTurn == null || lastTurn.isSelf) {
@@ -243,6 +256,69 @@ object NudgeRepository {
             replies = replies.take(3),
             engine = engine,
         )
+    }
+
+    /**
+     * Explicit on-demand 3-reply generation triggered when the user taps the Galaxy AI icon
+     * on the keyboard toolbar. Captures the live visible chat via AccessibilityService (falling
+     * back to the latest notification turns) and asks System Intelligence's fine-tuned GGUF model
+     * for 3 fresh replies.
+     */
+    suspend fun generateRepliesOnDemand(
+        context: Context,
+        sourcePackage: String,
+        forceRefresh: Boolean = true,
+    ): SuggestedRepliesEngine.GenerationOutcome {
+        init(context)
+        val pkg = sourcePackage.ifBlank { activePackage ?: lastConversationPackage.orEmpty() }
+        if (pkg in NudgeSettings.HARD_BLOCKED_PACKAGES) {
+            return SuggestedRepliesEngine.GenerationOutcome(null, "Blocked in sensitive app")
+        }
+
+        val liveTurns = NudgeAccessibilityService.captureLatestTurns(pkg)
+        val cachedPair = recentTurnsByPackage[pkg]
+            ?: lastConversationPackage?.let { recentTurnsByPackage[it] }
+
+        val title = cachedPair?.first
+        val rawTurns = when {
+            liveTurns.isNotEmpty() -> {
+                if (pkg.isNotBlank()) {
+                    recentTurnsByPackage[pkg] = title to liveTurns
+                    lastConversationPackage = pkg
+                }
+                liveTurns
+            }
+            !cachedPair?.second.isNullOrEmpty() -> cachedPair!!.second
+            else -> emptyList()
+        }
+
+        // If user explicitly tapped the AI button after already sending a reply, still use
+        // the conversation up to the last incoming message so the model can generate 3 answers.
+        val effectiveTurns = rawTurns.dropLastWhile { it.isSelf }
+        if (effectiveTurns.isEmpty()) {
+            val msg = "No incoming chat message found yet — open a chat and enable Accessibility or Notification access in Permissions"
+            _lastReplyStatus.value = msg
+            return SuggestedRepliesEngine.GenerationOutcome(null, msg)
+        }
+
+        replyJob?.cancel()
+        inFlightReplyPkg = null
+        inFlightReplyHash = 0
+        _lastReplyStatus.value = "Generating 3 replies..."
+
+        val outcome = SuggestedRepliesEngine.generateDetailed(
+            context = context.applicationContext,
+            packageName = pkg.ifBlank { context.packageName },
+            conversationTitle = title,
+            turns = effectiveTurns,
+            settings = _settings.value,
+            bypassCache = forceRefresh,
+        )
+        _lastReplyStatus.value = outcome.status
+        outcome.state?.takeIf { it.replies.isNotEmpty() }?.let { state ->
+            _suggestedReplies.value = state
+        }
+        return outcome
     }
 
     fun dismissSuggestedReplies() {

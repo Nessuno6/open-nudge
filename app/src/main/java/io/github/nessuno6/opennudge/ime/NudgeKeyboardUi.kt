@@ -223,13 +223,41 @@ fun NudgeStripOverlay(
     var isLoadingPhotos by remember { mutableStateOf(false) }
     var trayBanner by remember { mutableStateOf<String?>(null) }
 
-    // Writing Assist state
+    // Personal Smart-Reply state (triggered when tapping the Galaxy AI sparkle icon)
     var activeMode by remember { mutableStateOf<WritingAssistClient.Mode?>(null) }
     var selectedTone by remember { mutableStateOf("Polite") }
     var selectedLength by remember { mutableStateOf("Medium") }
     var composerTopic by remember { mutableStateOf("") }
     var isRunningAssist by remember { mutableStateOf(false) }
     var assistResult by remember { mutableStateOf<WritingAssistClient.Response?>(null) }
+    var isGeneratingReplies by remember { mutableStateOf(false) }
+    var personalReplies by remember { mutableStateOf<List<String>>(emptyList()) }
+    var personalRepliesStatus by remember { mutableStateOf<String?>(null) }
+    var personalRepliesEngine by remember { mutableStateOf<String?>(null) }
+
+    fun triggerPersonalReplies(forceRefresh: Boolean = true) {
+        if (isGeneratingReplies) return
+        isGeneratingReplies = true
+        personalRepliesStatus = "Generating 3 replies…"
+        scope.launch {
+            val outcome = NudgeRepository.generateRepliesOnDemand(
+                context = context,
+                sourcePackage = activePackage,
+                forceRefresh = forceRefresh,
+            )
+            val generated = outcome.state?.replies.orEmpty()
+            if (generated.isNotEmpty()) {
+                personalReplies = generated
+                personalRepliesEngine = outcome.state?.engine
+                personalRepliesStatus = null
+            } else {
+                personalReplies = emptyList()
+                personalRepliesEngine = null
+                personalRepliesStatus = outcome.status
+            }
+            isGeneratingReplies = false
+        }
+    }
 
     fun setDrawer(next: ActiveDrawer) {
         if (activeDrawer == next) return
@@ -440,9 +468,6 @@ fun NudgeStripOverlay(
             }
 
             ActiveDrawer.WRITING_ASSIST -> {
-                // Exact Samsung Writing Assist top bar:
-                // - 3-card home: ONLY [Keyboard] | on aqua-cyan Galaxy AI glow (NO title text!)
-                // - Sub-tool active: [<] [Sparkle] <Tool name>
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -451,49 +476,40 @@ fun NudgeStripOverlay(
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (activeMode == null) {
-                        ToolbarBareIconButton(
-                            iconRes = R.drawable.oui_list_ic_keyboard,
-                            contentDescription = "Back to keyboard",
-                            tint = iconTint,
-                            onClick = { setDrawer(ActiveDrawer.NONE) },
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Box(Modifier.width(1.dp).height(18.dp).background(toolbarHairline))
-                    } else {
-                        ToolbarBareIconButton(
-                            // ONEUI-FALLBACK: arrow_back
-                            iconRes = R.drawable.nudge_ic_back,
-                            contentDescription = "Back to Writing assist",
-                            tint = iconTint,
-                            onClick = {
-                                activeMode = null
-                                assistResult = null
-                                isRunningAssist = false
-                            },
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            // ONEUI-FALLBACK: auto_awesome
-                            painter = painterResource(R.drawable.nudge_ic_sparkle),
-                            contentDescription = null,
-                            tint = GalaxyAiBlue,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = activeMode?.label ?: "Writing assist",
-                            style = OneUi.type.listPrimary.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
-                            color = iconTint,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ToolbarBareIconButton(
-                            iconRes = R.drawable.oui_list_ic_keyboard,
-                            contentDescription = "Back to keyboard",
-                            tint = iconTint,
-                            onClick = { setDrawer(ActiveDrawer.NONE) },
-                        )
-                    }
+                    ToolbarBareIconButton(
+                        iconRes = R.drawable.oui_list_ic_keyboard,
+                        contentDescription = "Back to keyboard",
+                        tint = iconTint,
+                        onClick = { setDrawer(ActiveDrawer.NONE) },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.width(1.dp).height(18.dp).background(toolbarHairline))
+                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                        // ONEUI-FALLBACK: auto_awesome
+                        painter = painterResource(R.drawable.nudge_ic_sparkle),
+                        contentDescription = null,
+                        tint = GalaxyAiBlue,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Smart replies",
+                        style = OneUi.type.listPrimary.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = iconTint,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (isGeneratingReplies) "Generating…" else "Regenerate",
+                        style = OneUi.type.listSecondary.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (isGeneratingReplies) c.onSurfaceTertiary else activeBlue,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .recoilClickable(RecoilKind.Button, CircleShape) {
+                                if (!isGeneratingReplies) triggerPersonalReplies(forceRefresh = true)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
 
@@ -862,10 +878,13 @@ fun NudgeStripOverlay(
                                 SamsungCircleToolbarButton(
                                     // ONEUI-FALLBACK: auto_awesome
                                     iconRes = R.drawable.nudge_ic_sparkle,
-                                    contentDescription = "Writing assist",
+                                    contentDescription = "Generate 3 smart replies",
                                     circleBg = toolbarCircleBg,
                                     tint = iconTint,
-                                    onClick = { setDrawer(ActiveDrawer.WRITING_ASSIST) },
+                                    onClick = {
+                                        setDrawer(ActiveDrawer.WRITING_ASSIST)
+                                        triggerPersonalReplies(forceRefresh = true)
+                                    },
                                 )
                                 if (hasJarvisInstalled) {
                                     SamsungCircleToolbarButton(
@@ -958,305 +977,102 @@ fun NudgeStripOverlay(
                                     .fillMaxSize()
                                     .background(aiDrawerBgBrush)
                                     .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (activeMode == null) {
-                                    // Exact Samsung Writing Assist 3-card layout (Card 1: 3 tools, Card 2: 2 tools, Card 3: Composer)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(108.dp)
-                                            .clip(OneUiShapes.Card)
-                                            .background(c.surface),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        AssistGridItem(
-                                            label = "Spelling and\ngrammar",
-                                            // ONEUI-FALLBACK: spellcheck
-                                            iconRes = R.drawable.nudge_ic_spell,
-                                            selected = false,
-                                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                                            onClick = { triggerAssist(WritingAssistClient.Mode.SPELLING_GRAMMAR) },
-                                        )
-                                        VerticalHairline(height = 56.dp)
-                                        AssistGridItem(
-                                            label = "Writing style",
-                                            // ONEUI-FALLBACK: auto_fix_high
-                                            iconRes = R.drawable.nudge_ic_style,
-                                            selected = false,
-                                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                                            onClick = { triggerAssist(WritingAssistClient.Mode.WRITING_STYLE) },
-                                        )
-                                        VerticalHairline(height = 56.dp)
-                                        AssistGridItem(
-                                            label = "Summarise",
-                                            // ONEUI-FALLBACK: notes
-                                            iconRes = R.drawable.nudge_ic_summarise,
-                                            selected = false,
-                                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                                            onClick = { triggerAssist(WritingAssistClient.Mode.SUMMARISE) },
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(52.dp)
-                                            .clip(OneUiShapes.Card)
-                                            .background(c.surface),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        AssistInlineItem(
-                                            label = "Bullet point",
-                                            // ONEUI-FALLBACK: format_list_bulleted
-                                            iconRes = R.drawable.nudge_ic_bullets,
-                                            selected = false,
-                                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                                            onClick = { triggerAssist(WritingAssistClient.Mode.BULLET_POINT) },
-                                        )
-                                        VerticalHairline(height = 22.dp)
-                                        AssistInlineItem(
-                                            label = "Table",
-                                            // ONEUI-FALLBACK: table_chart
-                                            iconRes = R.drawable.nudge_ic_table,
-                                            selected = false,
-                                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                                            onClick = { triggerAssist(WritingAssistClient.Mode.TABLE) },
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(52.dp)
-                                            .clip(OneUiShapes.Card)
-                                            .background(c.surface)
-                                            .recoilClickable(RecoilKind.Card, OneUiShapes.Card) {
-                                                composerTopic = onReadActiveText().take(125)
-                                                activeMode = WritingAssistClient.Mode.COMPOSER
-                                                assistResult = null
-                                            },
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            // ONEUI-FALLBACK: edit_square
-                                            painter = painterResource(R.drawable.nudge_ic_composer),
-                                            contentDescription = null,
-                                            tint = iconTint,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = "Composer",
-                                            style = OneUi.type.listPrimary.copy(fontSize = 15.sp),
-                                            color = iconTint,
-                                        )
-                                    }
-                                } else if (activeMode == WritingAssistClient.Mode.COMPOSER && assistResult == null && !isRunningAssist) {
-                                    // Exact Samsung Composer inline view (sk_live_06_assist_composer.png)
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(OneUiShapes.Card)
-                                            .background(c.surface)
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = composerTopic.ifBlank {
-                                                "Type your main idea in the message box, or pick a starter below."
-                                            },
-                                            style = OneUi.type.body,
-                                            color = if (composerTopic.isBlank()) c.onSurfaceTertiary else c.onSurface,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                when {
+                                    isGeneratingReplies -> {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(OneUiShapes.Card)
+                                                .background(c.surface)
+                                                .padding(horizontal = 16.dp, vertical = 20.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            listOf(
-                                                "Polite follow-up",
-                                                "Reschedule meeting",
-                                                "Quick thank you",
-                                                "Running 10 min late",
-                                            ).forEach { starter ->
-                                                OneUiChip(
-                                                    text = starter,
-                                                    selected = composerTopic == starter,
-                                                    onClick = { composerTopic = starter },
+                                            Icon(
+                                                painter = painterResource(R.drawable.nudge_ic_sparkle),
+                                                contentDescription = null,
+                                                tint = GalaxyAiBlue,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "Generating 3 answers…",
+                                                    style = OneUi.type.listPrimary.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                                    color = iconTint,
+                                                )
+                                                Text(
+                                                    text = "Running your personal fine-tuned model in System Intelligence",
+                                                    style = OneUi.type.listSecondary.copy(fontSize = 12.sp),
+                                                    color = c.onSurfaceVariant,
                                                 )
                                             }
                                         }
                                     }
 
-                                    // Side-by-side Length & Tone capsule selectors (sk_live_06_assist_composer.png)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        SamsungCyclePill(
-                                            label = selectedLength,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                val idx = WritingAssistClient.LENGTHS.indexOf(selectedLength)
-                                                selectedLength = WritingAssistClient.LENGTHS[(idx + 1) % WritingAssistClient.LENGTHS.size]
-                                            },
-                                        )
-                                        SamsungCyclePill(
-                                            label = selectedTone,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                val idx = WritingAssistClient.TONES.indexOf(selectedTone)
-                                                selectedTone = WritingAssistClient.TONES[(idx + 1) % WritingAssistClient.TONES.size]
-                                            },
-                                        )
-                                    }
-
-                                    val canGenerate = composerTopic.isNotBlank() || onReadActiveText().isNotBlank()
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .height(42.dp)
-                                                .clip(CircleShape)
-                                                .background(if (canGenerate) c.surface else c.surfaceContainer)
-                                                .recoilClickable(RecoilKind.Button, CircleShape) {
-                                                    val topic = composerTopic.ifBlank { onReadActiveText() }
-                                                    triggerAssist(
-                                                        mode = WritingAssistClient.Mode.COMPOSER,
-                                                        tone = selectedTone,
-                                                        length = selectedLength,
-                                                        overrideInput = topic,
-                                                    )
-                                                }
-                                                .padding(horizontal = 32.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
+                                    personalReplies.isNotEmpty() -> {
+                                        personalReplies.take(3).forEach { reply ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(OneUiShapes.Card)
+                                                    .background(c.surface)
+                                                    .border(1.dp, aiBorderBrush, OneUiShapes.Card)
+                                                    .recoilClickable(RecoilKind.Card, OneUiShapes.Card) {
+                                                        onInsertSuggestedReply(reply)
+                                                        setDrawer(ActiveDrawer.NONE)
+                                                    }
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = reply,
+                                                    style = OneUi.type.listPrimary.copy(fontSize = 15.sp),
+                                                    color = iconTint,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Icon(
+                                                    painter = painterResource(R.drawable.oui_ic_foldable_send),
+                                                    contentDescription = "Insert reply",
+                                                    tint = GalaxyAiBlue,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        if (!personalRepliesEngine.isNullOrBlank()) {
                                             Text(
-                                                text = "Generate",
-                                                style = OneUi.type.listPrimary.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                                color = if (canGenerate) iconTint else c.onSurfaceTertiary,
+                                                text = personalRepliesEngine.orEmpty(),
+                                                style = OneUi.type.caption,
+                                                color = c.onSurfaceTertiary,
+                                                modifier = Modifier.padding(horizontal = 6.dp),
                                             )
                                         }
                                     }
-                                } else {
-                                    // Writing Assist active tool result view (with Tone strip for Writing Style)
-                                    if (activeMode == WritingAssistClient.Mode.WRITING_STYLE) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+
+                                    else -> {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(OneUiShapes.Card)
+                                                .background(c.surface)
+                                                .padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            WritingAssistClient.TONES.forEach { tone ->
-                                                OneUiChip(
-                                                    text = tone,
-                                                    selected = selectedTone == tone,
-                                                    onClick = {
-                                                        selectedTone = tone
-                                                        triggerAssist(WritingAssistClient.Mode.WRITING_STYLE, tone = tone)
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(OneUiShapes.Card)
-                                            .background(c.surface)
-                                            .border(1.dp, aiBorderBrush, OneUiShapes.Card)
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isRunningAssist) {
-                                                "Generating with Writing assist..."
-                                            } else {
-                                                assistResult?.engine ?: (activeMode?.label ?: "Writing assist")
-                                            },
-                                            style = OneUi.type.caption,
-                                            color = GalaxyAiBlue,
-                                        )
-
-                                        val res = assistResult
-                                        if (res != null) {
-                                            if (res.ok) {
-                                                Text(
-                                                    text = res.text,
-                                                    style = OneUi.type.body,
-                                                    color = c.onSurface,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(max = 115.dp)
-                                                        .verticalScroll(rememberScrollState()),
-                                                )
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.End,
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .height(34.dp)
-                                                            .clip(CircleShape)
-                                                            .background(c.surfaceContainer)
-                                                            .recoilClickable(RecoilKind.Button, CircleShape) {
-                                                                onCommitText(res.text)
-                                                                setDrawer(ActiveDrawer.NONE)
-                                                            }
-                                                            .padding(horizontal = 14.dp),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Text("Insert", style = OneUi.type.chip, color = c.onSurface)
-                                                    }
-                                                    Spacer(Modifier.width(8.dp))
-                                                    AiCuePill(
-                                                        text = "Replace",
-                                                        iconRes = R.drawable.oui_ms_check_circle,
-                                                        borderBrush = aiBorderBrush,
-                                                        fillBrush = aiFillBrush,
-                                                        onClick = {
-                                                            onReplaceActiveText(res.text)
-                                                            setDrawer(ActiveDrawer.NONE)
-                                                        },
-                                                    )
-                                                }
-                                            } else {
-                                                Text(res.error, style = OneUi.type.body, color = c.onSurfaceVariant)
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.End,
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .height(34.dp)
-                                                            .clip(CircleShape)
-                                                            .background(c.surfaceContainer)
-                                                            .recoilClickable(RecoilKind.Button, CircleShape) {
-                                                                val m = activeMode ?: return@recoilClickable
-                                                                triggerAssist(
-                                                                    mode = m,
-                                                                    tone = selectedTone,
-                                                                    length = selectedLength,
-                                                                    overrideInput = if (m == WritingAssistClient.Mode.COMPOSER) {
-                                                                        composerTopic.ifBlank { onReadActiveText() }
-                                                                    } else {
-                                                                        null
-                                                                    },
-                                                                )
-                                                            }
-                                                            .padding(horizontal = 14.dp),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Text("Retry", style = OneUi.type.chip, color = c.onSurface)
-                                                    }
-                                                }
-                                            }
+                                            Text(
+                                                text = personalRepliesStatus ?: "Tap Regenerate to ask your model for 3 answers",
+                                                style = OneUi.type.body,
+                                                color = c.onSurfaceVariant,
+                                            )
+                                            OneUiChip(
+                                                text = "Try again",
+                                                selected = true,
+                                                onClick = { triggerPersonalReplies(forceRefresh = true) },
+                                            )
                                         }
                                     }
                                 }

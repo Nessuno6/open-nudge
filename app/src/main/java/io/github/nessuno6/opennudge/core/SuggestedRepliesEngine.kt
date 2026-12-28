@@ -272,6 +272,7 @@ object SuggestedRepliesEngine {
         conversationTitle: String?,
         turns: List<ChatTurn>,
         settings: NudgeSettings,
+        bypassCache: Boolean = false,
     ): GenerationOutcome = withContext(Dispatchers.IO) {
         if (context == null || !settings.showNudgeStrip || !settings.neuralModelEnabled) {
             return@withContext GenerationOutcome(null, "Disabled in settings")
@@ -283,11 +284,13 @@ object SuggestedRepliesEngine {
         val incomingHash = computeLastIncomingHash(turns)
         val cacheKey = CacheKey(packageName, incomingHash)
         val nowMs = System.currentTimeMillis()
-        synchronized(cache) {
-            val hit = cache[cacheKey]
-            if (hit != null && nowMs - hit.cachedAtMs <= CACHE_TTL_MS) {
-                val refreshed = hit.state.copy(timestampMs = nowMs)
-                return@withContext GenerationOutcome(refreshed, "Cached (${refreshed.engine})")
+        if (!bypassCache) {
+            synchronized(cache) {
+                val hit = cache[cacheKey]
+                if (hit != null && nowMs - hit.cachedAtMs <= CACHE_TTL_MS) {
+                    val refreshed = hit.state.copy(timestampMs = nowMs)
+                    return@withContext GenerationOutcome(refreshed, "Cached (${refreshed.engine})")
+                }
             }
         }
 

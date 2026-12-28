@@ -38,6 +38,7 @@ class NudgeAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = this
         NudgeRepository.init(this)
     }
 
@@ -141,8 +142,60 @@ class NudgeAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
         super.onDestroy()
+    }
+
+    /**
+     * Synchronously reads the visible chat bubbles from the active window when the user
+     * explicitly taps the Galaxy AI sparkle button on the keyboard.
+     */
+    fun captureVisibleTurnsNow(expectedPkg: String): List<ChatTurn> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val rootPkg = root.packageName?.toString().orEmpty()
+        if (expectedPkg.isNotBlank() && rootPkg.isNotBlank() && rootPkg != expectedPkg) {
+            return emptyList()
+        }
+        val effectivePkg = expectedPkg.ifBlank { rootPkg }
+        if (effectivePkg in NudgeSettings.HARD_BLOCKED_PACKAGES) return emptyList()
+
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
+        val dm = resources.displayMetrics
+        val windowLeft = if (rootBounds.width() > 0) rootBounds.left else 0
+        val windowRight = if (rootBounds.width() > 0) rootBounds.right else dm.widthPixels.coerceAtLeast(1)
+        val windowTop = if (rootBounds.height() > 0) rootBounds.top else 0
+        val windowBottom = if (rootBounds.height() > 0) rootBounds.bottom else dm.heightPixels.coerceAtLeast(1)
+
+        val bubbles = ArrayList<MeasuredBubble>(24)
+        collectMeasuredBubbles(
+            node = root,
+            out = bubbles,
+            containerLeft = windowLeft,
+            containerRight = windowRight,
+            viewportTop = windowTop + ((windowBottom - windowTop) * 0.08f).toInt(),
+            viewportBottom = windowBottom - ((windowBottom - windowTop) * 0.06f).toInt(),
+            depth = 0,
+        )
+        if (bubbles.isEmpty()) return emptyList()
+
+        val ordered = bubbles
+            .sortedBy { it.topPx }
+            .fold(ArrayList<MeasuredBubble>(bubbles.size)) { acc, item ->
+                val prev = acc.lastOrNull()
+                if (prev == null || prev.text != item.text || prev.role != item.role) {
+                    acc.add(item)
+                }
+                acc
+            }
+        return ordered.takeLast(MAX_CONVERSATION_TURNS).map { b ->
+            ChatTurn(
+                sender = if (b.role == BubbleRole.OUTGOING) "Me" else "Other",
+                text = b.text,
+                isSelf = b.role == BubbleRole.OUTGOING,
+            )
+        }
     }
 
     private fun collectMeasuredBubbles(
@@ -201,6 +254,12 @@ class NudgeAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        @Volatile
+        internal var activeInstance: NudgeAccessibilityService? = null
+
+        fun captureLatestTurns(expectedPkg: String): List<ChatTurn> =
+            runCatching { activeInstance?.captureVisibleTurnsNow(expectedPkg) }.getOrNull().orEmpty()
+
         private const val TAG = "OpenNudgeReplies"
         private const val DEBOUNCE_MS = 280L
         private const val MAX_CONVERSATION_TURNS = 7
