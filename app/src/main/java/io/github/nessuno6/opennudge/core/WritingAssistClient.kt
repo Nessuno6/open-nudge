@@ -62,7 +62,7 @@ object WritingAssistClient {
             )
         }
 
-        // 1. Primary path: System Intelligence (AICore Gemini Nano first + Intelligence Sync peer fallback)
+        // Strictly local on-device path via System Intelligence (no cloud API or peer offload)
         var siError = ""
         if (ContextCompat.checkSelfPermission(context, NudgeKeyboardService.SI_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
             val res = runCatching {
@@ -71,8 +71,8 @@ object WritingAssistClient {
                     putString("text", clean)
                     putString("tone", tone)
                     putString("length", length)
-                    putBoolean("allow_peer_offload", settings.intelligenceSyncEnabled)
-                    putBoolean("allow_internet_offload", settings.intelligenceSyncAllowInternet)
+                    putBoolean("allow_peer_offload", false)
+                    putBoolean("allow_internet_offload", false)
                 }
                 context.contentResolver.call(SI_URI, "writing_assist", clean, extras)
             }
@@ -83,80 +83,19 @@ object WritingAssistClient {
                     return@withContext Response(
                         ok = true,
                         text = out,
-                        engine = bundle.getString("engine").orEmpty().ifBlank { "Gemini Nano (AICore)" },
+                        engine = bundle.getString("engine").orEmpty().ifBlank { "System Intelligence" },
                     )
                 }
             }
-
-            // 1b. Compatible System Intelligence `run_local_llm` broker (AICore Gemini Nano / local LLM, then optional peer offload)
-            val (sysInstruction, prompt) = buildPromptForMode(mode, clean, tone, length)
-            val localBundle = runCatching {
-                val extras = Bundle().apply {
-                    putString("system", sysInstruction)
-                    putString("prompt", prompt)
-                    putBoolean("prefer_peer_offload", false)
-                    putBoolean("allow_local_fallback", true)
-                    putBoolean("allow_internet_offload", settings.intelligenceSyncAllowInternet)
-                }
-                context.contentResolver.call(SI_URI, "run_local_llm", prompt, extras)
-            }.getOrNull()
-            if (localBundle != null && localBundle.getBoolean("ok", false)) {
-                val out = localBundle.getString("reply").orEmpty().trim()
-                if (out.isNotBlank()) {
-                    return@withContext Response(
-                        ok = true,
-                        text = out,
-                        engine = localBundle.getString("model_name").orEmpty().ifBlank { "Gemini Nano (AICore)" },
-                    )
-                }
-            }
-
-            if (settings.intelligenceSyncEnabled) {
-                val peerBundle = runCatching {
-                    val extras = Bundle().apply {
-                        putString("system", sysInstruction)
-                        putString("prompt", prompt)
-                        putBoolean("prefer_peer_offload", true)
-                        putBoolean("allow_local_fallback", false)
-                        putBoolean("allow_internet_offload", settings.intelligenceSyncAllowInternet)
-                    }
-                    context.contentResolver.call(SI_URI, "run_local_llm", prompt, extras)
-                }.getOrNull()
-                if (peerBundle != null && peerBundle.getBoolean("ok", false)) {
-                    val out = peerBundle.getString("reply").orEmpty().trim()
-                    if (out.isNotBlank()) {
-                        return@withContext Response(
-                            ok = true,
-                            text = out,
-                            engine = peerBundle.getString("model_name").orEmpty().ifBlank { "Intelligence Sync" },
-                        )
-                    }
-                }
-            }
-
             siError = res.exceptionOrNull()?.message
-                ?: localBundle?.getString("error")?.takeIf { it.isNotBlank() }
                 ?: bundle?.getString("error").orEmpty()
         } else {
             siError = "Connect System Intelligence in OpenNudge → Permissions"
         }
 
-        // 2. Last-resort fallback: Optional Google Gemini API Key (OFF by default, PII redacted, store=false)
-        if (settings.geminiFallbackEnabled && GeminiFallbackClient.hasApiKey(context)) {
-            val fallback = GeminiFallbackClient.queryWritingAssistLastResort(
-                context = context,
-                mode = mode,
-                redactedText = NudgeExtractor.redactPii(clean),
-                tone = tone,
-                length = length,
-                settings = settings,
-            )
-            if (fallback.ok) return@withContext fallback
-        }
-
         Response(
             ok = false,
-            error = siError.ifBlank { "AICore unavailable — approve OpenNudge in System Intelligence → Privacy" },
+            error = siError.ifBlank { "Approve OpenNudge in System Intelligence → Privacy" },
         )
     }
 

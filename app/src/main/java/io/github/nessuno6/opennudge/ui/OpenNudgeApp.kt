@@ -465,10 +465,10 @@ private fun MenuCategoryList(
     val splitLand = prefs.getBoolean(HeliSettings.PREF_ENABLE_SPLIT_KEYBOARD_LANDSCAPE, true)
     val modeSummary = if (splitLand) "Standard keyboard, Split in landscape" else "Standard keyboard"
 
-    val aiStatus = buildString {
-        append(if (telemetry.loaded) "Nano-Net v2 (${telemetry.sizeBytes / 1024} KB)" else "Local-first")
-        if (settings.geminiFallbackEnabled && status.hasGeminiKey) append(" · API last-resort")
-        else append(" · 100% offline")
+    val aiStatus = if (status.siGranted) {
+        "Personal fine-tuned model · System Intelligence"
+    } else {
+        "Connect System Intelligence to use personal model"
     }
     val privacySummary = buildList {
         if (status.calendarGranted) add("Calendar")
@@ -629,26 +629,14 @@ private fun MenuCategoryList(
                 }
             }
 
-            // Card: Intelligence Sync & AI
+            // Card: Personal Smart-Reply Model (hosted in System Intelligence)
             item(key = "sk-ecosystem") {
                 Spacer(Modifier.height(14.dp))
                 OneUiCardGroup {
                     SamsungSettingsRow(
-                        title = "Intelligence Sync Plugin",
-                        blueSummary = when {
-                            status.intelSync.hasChargingPeer -> "Charging peer: ${status.intelSync.peerName} (${status.intelSync.peerVia})"
-                            status.intelSync.paired -> "Paired · ${status.intelSync.peerVia}"
-                            status.intelSync.pluginInstalled -> "Installed · ready to pair"
-                            else -> "Not installed"
-                        },
-                        selected = false,
-                        showDivider = true,
-                        onClick = { onSelect(MenuSection.MODEL) },
-                    )
-                    SamsungSettingsRow(
-                        title = "AI & model settings",
+                        title = "Personal smart-reply model",
                         blueSummary = aiStatus,
-                        selected = false,
+                        selected = selected == MenuSection.MODEL,
                         showDivider = false,
                         onClick = { onSelect(MenuSection.MODEL) },
                     )
@@ -1815,167 +1803,38 @@ private fun MenuDetailPane(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "Writing assist helps you organise and improve text you've written or selected on-device via System Intelligence & AICore:",
+                                text = "OpenNudge uses exclusively your personal fine-tuned smart-reply model hosted locally inside System Intelligence (100% offline, never uploaded).",
                                 style = OneUi.type.body,
                                 color = c.onSurface,
                             )
-                            listOf(
-                                "Get grammar and spelling suggestions",
-                                "Change the writing style",
-                                "Create summaries",
-                                "Organise text into bullet points or a table",
-                                "Compose new text from a short prompt",
-                                "Get grounded local Now Nudge suggestions",
-                            ).forEach { bullet ->
-                                Text(
-                                    text = "• $bullet",
-                                    style = OneUi.type.body,
-                                    color = c.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 10.dp),
-                                )
-                            }
                         }
                     }
 
                     item(key = "ai-local") {
-                        OneUiSectionLabel("Tier 1 · System Intelligence & AICore")
+                        OneUiSectionLabel("Personal fine-tuned model")
                         OneUiCardGroup {
-                            SimpleSwitchRow(
-                                title = "Process data only on device",
-                                summary = if (!settings.geminiFallbackEnabled) {
-                                    "100% offline · Nano-Net v2 + AICore (Gemini Nano)"
+                            OneUiListRow(
+                                title = "Personal Smart-Reply (GGUF)",
+                                summary = if (status.siGranted) {
+                                    "Hosted locally in System Intelligence via llama.cpp · tap to select or manage your .gguf file"
                                 } else {
-                                    "Allows Gemini API fallback only when local models find nothing"
+                                    "Connect System Intelligence in Permissions, then select your .gguf file"
                                 },
-                                checked = !settings.geminiFallbackEnabled,
-                                onCheckedChange = { onDeviceOnly ->
-                                    onUpdateSettings { it.copy(geminiFallbackEnabled = !onDeviceOnly) }
+                                showDivider = false,
+                                onClick = {
+                                    if (status.siGranted) {
+                                        val intent = Intent("com.nessuno6.systemintelligence.ACTION_OPEN_AI_SETTINGS").apply {
+                                            setPackage(NudgeKeyboardService.SI_PACKAGE)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { ctx.startActivity(intent) }.onFailure {
+                                            onRequestSiPermission()
+                                        }
+                                    } else {
+                                        onRequestSiPermission()
+                                    }
                                 },
                             )
-                            OneUiListRow(
-                                title = "OpenNudge Nano-Net v2 (System Intelligence)",
-                                summary = if (telemetry.loaded) {
-                                    val kb = telemetry.sizeBytes / 1024
-                                    val latency = if (telemetry.lastLatencyMicros > 0) "${telemetry.lastLatencyMicros / 1000f} ms" else "<1 ms"
-                                    "Hosted in System Intelligence · ${telemetry.paramCount / 1000}K params · ${kb} KB · $latency"
-                                } else {
-                                    "Hosted centrally in System Intelligence (connect SI in Permissions)"
-                                },
-                            )
-                            OneUiListRow(
-                                title = "Writing Assist · AICore (Gemini Nano)",
-                                summary = "Spelling & grammar, Writing style, Summarise, Bullet point, Table & Composer run on-device via System Intelligence → AICore",
-                            )
-                            OneUiListRow(
-                                title = "Local-first resolution",
-                                summary = "Resolved locally: ${telemetry.localResolvedCount} · API fallbacks: ${telemetry.apiFallbackCount} (today: ${status.geminiCallsToday}/${settings.geminiDailyLimit})",
-                            )
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text("Sensitivity", style = OneUi.type.caption, color = c.onSurfaceVariant)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    listOf(
-                                        "Strict" to 0.65f,
-                                        "Balanced" to 0.50f,
-                                        "Sensitive" to 0.36f,
-                                    ).forEach { (label, value) ->
-                                        OneUiChip(
-                                            text = label,
-                                            selected = kotlin.math.abs(settings.neuralThreshold - value) < 0.05f,
-                                            onClick = { onUpdateSettings { it.copy(neuralThreshold = value) } },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "ai-intel-sync") {
-                        OneUiSectionLabel("Tier 2 · Intelligence Sync plugin")
-                        OneUiCardGroup {
-                            SimpleSwitchRow(
-                                title = "Intelligence Sync peer offload",
-                                summary = "Offloads ambiguous cues E2EE to your paired charging Galaxy Tab / PC or local System Intelligence LLM before any cloud API.",
-                                checked = settings.intelligenceSyncEnabled,
-                                onCheckedChange = { checked -> onUpdateSettings { it.copy(intelligenceSyncEnabled = checked) } },
-                            )
-                            OneUiListRow(
-                                title = "Intelligence Sync plugin",
-                                summary = status.intelSync.summaryLine(),
-                                leadingIcon = painterResource(R.drawable.oui_ic_summarize_notification),
-                                showDivider = settings.intelligenceSyncEnabled,
-                                onClick = onOpenIntelligenceSync,
-                            )
-                            if (settings.intelligenceSyncEnabled) {
-                                SimpleSwitchRow(
-                                    title = "Allow CloudSync peer relay",
-                                    summary = "Lets Intelligence Sync reach your paired charging device when away from Wi-Fi",
-                                    checked = settings.intelligenceSyncAllowInternet,
-                                    showDivider = false,
-                                    onCheckedChange = { checked ->
-                                        onUpdateSettings { it.copy(intelligenceSyncAllowInternet = checked) }
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    item(key = "ai-gemini-last-resort") {
-                        OneUiSectionLabel("Tier 3 · Last-resort Gemini API (optional)")
-                        OneUiCardGroup {
-                            SimpleSwitchRow(
-                                title = "Use Gemini API only if strictly necessary",
-                                summary = "Off by default. Only called if both Nano-Net v2 and Intelligence Sync find nothing. PII is redacted locally and store=false.",
-                                checked = settings.geminiFallbackEnabled,
-                                showDivider = true,
-                                onCheckedChange = { checked -> onUpdateSettings { it.copy(geminiFallbackEnabled = checked) } },
-                            )
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = if (status.hasGeminiKey) "Stored key (AES-256-GCM): ${status.maskedGeminiKey}" else "No Google API key stored",
-                                    style = OneUi.type.caption,
-                                    color = c.onSurfaceVariant,
-                                )
-                                OneUiLabeledField(
-                                    label = "Google Gemini API key",
-                                    value = geminiKeyDraft,
-                                    masked = true,
-                                    onValueChange = onGeminiKeyDraftChange,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OneUiCapsuleButton(
-                                        text = "Save key",
-                                        enabled = geminiKeyDraft.trim().length >= 10,
-                                        onClick = onSaveGeminiKey,
-                                    )
-                                    if (status.hasGeminiKey) {
-                                        OneUiTextButton("Remove", onClick = onClearGeminiKey)
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    GeminiFallbackClient.SUPPORTED_MODELS.forEach { model ->
-                                        OneUiChip(
-                                            text = model,
-                                            selected = settings.geminiModel == model,
-                                            onClick = { onUpdateSettings { it.copy(geminiModel = model) } },
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }

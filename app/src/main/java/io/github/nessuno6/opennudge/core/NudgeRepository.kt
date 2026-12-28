@@ -206,7 +206,7 @@ object NudgeRepository {
         replyJob?.cancel()
         inFlightReplyPkg = sourcePackage
         inFlightReplyHash = incomingHash
-        _lastReplyStatus.value = "Generating via AICore..."
+        _lastReplyStatus.value = "Generating personal replies..."
         replyJob = scope.launch {
             val outcome = SuggestedRepliesEngine.generateDetailed(
                 context = appContext,

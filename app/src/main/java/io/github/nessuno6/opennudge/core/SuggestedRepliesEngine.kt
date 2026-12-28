@@ -262,12 +262,9 @@ object SuggestedRepliesEngine {
     }
 
     /**
-     * Generates 2–3 natural contextual replies asynchronously off the main thread:
-     * 1. **AICore inside System Intelligence** via:
-     *    a) `suggested_replies` (if exposed by SI)
-     *    b) `writing_assist` (`composer`, short/casual) -> hits `AiCorePromptEngine` NPU directly (<1s, 0 RAM spike!)
-     *    c) `run_local_llm` fallback (if `writing_assist` unavailable or returned <2 options)
-     * 2. Optional Tier 3 **Gemini API key** ONLY if user explicitly enabled it & on-device failed (PII redacted, `store=false`)
+     * Generates 2–3 personalized contextual replies asynchronously off the main thread
+     * exclusively via the user's fine-tuned GGUF model hosted locally in **System Intelligence**
+     * (`suggested_replies` ContentProvider method).
      */
     suspend fun generateDetailed(
         context: Context?,
@@ -304,13 +301,10 @@ object SuggestedRepliesEngine {
         var resolved: Pair<List<String>, String>? = null
 
         if (hasSiPerm) {
-            // 1a. Dedicated `suggested_replies` method if supported by SI
             val dedicatedRes = runCatching {
                 val extras = Bundle().apply {
-                    putString("system", SYSTEM_INSTRUCTION)
                     putString("prompt", transcript)
-                    putBoolean("prefer_peer_offload", false)
-                    putBoolean("allow_local_fallback", true)
+                    putInt("num_candidates", 3)
                 }
                 context.contentResolver.call(SI_URI, "suggested_replies", transcript, extras)
             }
@@ -325,97 +319,19 @@ object SuggestedRepliesEngine {
                 val parsed = parseReplies(raw)
                 if (parsed.isNotEmpty()) {
                     val engine = dedicated.getString("model_name")?.takeIf { it.isNotBlank() }
-                        ?: dedicated.getString("engine").orEmpty().ifBlank { "Gemini Nano (AICore)" }
+                        ?: dedicated.getString("engine").orEmpty().ifBlank { "Personal GGUF" }
                     resolved = parsed to engine
                 }
-            }
-
-            // 1b. Fast AICore-first NPU path via SI `writing_assist` (`composer` mode)
-            // In SI v2.29+, `writing_assist` runs `AiCorePromptEngine.generate()` FIRST (instant, 0 GB RAM)
-            // without loading heavy Qwen 3.5 4B on battery!
-            if (resolved == null && dedicatedRes.exceptionOrNull() !is SecurityException) {
-                val brief = buildWritingAssistBrief(turns, conversationTitle)
-                val assistRes = runCatching {
-                    val extras = Bundle().apply {
-                        putString("mode", "composer")
-                        putString("text", brief)
-                        putString("tone", "Casual")
-                        putString("length", "Short")
-                        putBoolean("allow_peer_offload", settings.intelligenceSyncEnabled)
-                        putBoolean("allow_internet_offload", settings.intelligenceSyncAllowInternet)
-                    }
-                    context.contentResolver.call(SI_URI, "writing_assist", brief, extras)
-                }
-                assistRes.exceptionOrNull()?.let { ex ->
-                    lastError = ex.message ?: ex.javaClass.simpleName
-                    Log.w(TAG, "SI writing_assist reply call failed: $lastError")
-                }
-                val assistBundle = assistRes.getOrNull()
-                if (assistBundle != null && assistBundle.getBoolean("ok", false)) {
-                    val raw = assistBundle.getString("result").orEmpty()
-                    val parsed = parseReplies(raw)
-                    if (parsed.isNotEmpty()) {
-                        val engine = assistBundle.getString("engine").orEmpty().ifBlank { "Gemini Nano (AICore)" }
-                        resolved = parsed to engine
-                    }
-                } else if (assistBundle != null) {
-                    assistBundle.getString("error")?.takeIf { it.isNotBlank() }?.let { lastError = it }
-                }
-            }
-
-            // 1c. Fallback to SI `run_local_llm` only if `writing_assist` returned nothing and not blocked by SecurityException
-            if (resolved == null && dedicatedRes.exceptionOrNull() !is SecurityException) {
-                val llmRes = runCatching {
-                    val extras = Bundle().apply {
-                        putString("system", SYSTEM_INSTRUCTION)
-                        putString("prompt", transcript)
-                        putBoolean("prefer_peer_offload", false)
-                        putBoolean("allow_local_fallback", true)
-                        putBoolean("allow_internet_offload", false)
-                    }
-                    context.contentResolver.call(SI_URI, "run_local_llm", transcript, extras)
-                }
-                llmRes.exceptionOrNull()?.let { ex ->
-                    lastError = ex.message ?: ex.javaClass.simpleName
-                    Log.w(TAG, "SI run_local_llm reply call failed: $lastError")
-                }
-                val llmBundle = llmRes.getOrNull()
-                if (llmBundle != null && llmBundle.getBoolean("ok", false)) {
-                    val parsed = parseReplies(llmBundle.getString("reply").orEmpty())
-                    if (parsed.isNotEmpty()) {
-                        val engine = llmBundle.getString("model_name").orEmpty().ifBlank { "System Intelligence" }
-                        resolved = parsed to engine
-                    }
-                } else if (llmBundle != null) {
-                    llmBundle.getString("error")?.takeIf { it.isNotBlank() }?.let { lastError = it }
-                }
+            } else if (dedicated != null) {
+                dedicated.getString("error")?.takeIf { it.isNotBlank() }?.let { lastError = it }
             }
         } else {
             lastError = "Grant System Intelligence permission in OpenNudge → Permissions"
         }
 
-        // 2. Strictly last-resort optional Gemini API fallback (OFF by default, PII redacted, store=false)
-        if (resolved == null && settings.geminiFallbackEnabled && GeminiFallbackClient.hasApiKey(context)) {
-            val redacted = NudgeExtractor.redactPii(transcript)
-            val fallback = runCatching {
-                GeminiFallbackClient.querySuggestedRepliesLastResort(
-                    context = context,
-                    redactedTranscript = redacted,
-                    systemInstruction = SYSTEM_INSTRUCTION,
-                    settings = settings,
-                )
-            }.getOrNull()
-            if (fallback != null) {
-                val parsed = parseReplies(fallback.first)
-                if (parsed.isNotEmpty()) {
-                    resolved = parsed to fallback.second
-                }
-            }
-        }
-
         val hit = resolved
         if (hit == null) {
-            val msg = lastError.ifBlank { "No replies generated (approve OpenNudge in System Intelligence → Privacy)" }
+            val msg = lastError.ifBlank { "Select your fine-tuned .gguf in System Intelligence → On-device models" }
             Log.w(TAG, "Suggested replies unavailable for $packageName: $msg")
             return@withContext GenerationOutcome(null, msg)
         }
